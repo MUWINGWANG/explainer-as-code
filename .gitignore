@@ -1,0 +1,37 @@
+# OS & Editor
+.DS_Store
+*.swp
+.idea/
+
+# Python / Node / Env
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+.env
+.env.*
+*secret*
+*api_key*
+
+# 渲染中间产物与大体积音视频
+build/
+dist/
+output/
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.aiff
+*.mp3
+
+# v1 旧版 Cairo 原型文件（保留在本地，不纳入 v2 工作流仓库）
+/assemble.py
+/creatures.py
+/engine.py
+/narration.py
+/render.py
+/scenes_a.py
+/scenes_b.py
+/tts.py
+/world.py
+/test/
