@@ -38,17 +38,18 @@
 | 需要 | 用途 | 怎么装 |
 |---|---|---|
 | Python 3.10 以上 | 所有脚本。本机用的是 3.14 | `brew install python` |
-| ffmpeg 和 ffprobe | 转码、合成、抽帧 | `brew install ffmpeg` |
-| cairo 和 pkg-config | `pycairo` 要用它们从源码编译 | `brew install cairo pkg-config` |
+| ffmpeg 和 ffprobe | 转码、合成、抽帧 | `./setup.sh` 会装 |
+| cairo | 画图。本机是 Homebrew 的 1.18.6 | `./setup.sh` 会装 |
 | Times New Roman | 英文、数字、公式 | macOS 自带 |
 | 等线（`Deng.ttf`） | 中文 | 随 Microsoft Office 安装。没有 Office 时见 `docs/PITFALLS.md` 的「字体」一节 |
 | 一个 OpenAI 兼容的语音合成接口 | 配音 | 地址和密钥写进 `.env` |
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+./setup.sh                  # 装 cairo 和 ffmpeg，建 .venv，从源码编译 pycairo，约 1 分钟
 cp .env.example .env        # 然后编辑 .env，填上接口地址和密钥
 ```
+
+`setup.sh` 做的事：pycairo 在 macOS 上没有预编译包，要从源码编译。它先在 `.venv` 里装好编译工具（`meson-python`、`meson`、`ninja`、`pkgconf`），再设置 `PKG_CONFIG_PATH`（包括 Homebrew 自带的系统库 `.pc` 目录，少了它会报 `Package 'zlib' not found`），最后用 `pip install --no-build-isolation pycairo` 编译。在全新克隆里验证过。
 
 `.env` 已经被 `.gitignore` 忽略。**密钥只放在 `.env` 里，不提交、不打印、不贴进对话或文档。**
 

@@ -1,3 +1,4 @@
+# Install with ./setup.sh, not directly: pycairo has no macOS wheel and needs build tools (see docs/PITFALLS.md).
 numpy
 pillow
 pycairo

@@ -6,7 +6,8 @@
 
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
-| `pip install pycairo` 报 `Did not find pkg-config`、`Dependency lookup for cairo ... failed` | macOS 上 pycairo 要从源码编译，需要系统里有 cairo 和 pkg-config | `brew install cairo pkg-config` 之后重装。写这份文档时，在一个全新的虚拟环境里复现了这个报错；装好这两样之后的结果没有在本机重新验证 |
+| `pip install pycairo` 报 `Did not find pkg-config`、`Dependency lookup for cairo ... failed` | macOS 上 pycairo 没有预编译包，要从源码编译，需要编译工具和 cairo 的 `.pc` 文件 | 直接运行 `./setup.sh`，它在全新克隆里验证过。手动做的话：`brew install cairo`，在虚拟环境里 `pip install meson-python meson ninja pkgconf`，再设置 `PKG_CONFIG_PATH`（见下一行），最后 `pip install --no-build-isolation pycairo` |
+| 上一行设置好工具后仍报 `Package 'zlib' ... not found`、`Package 'expat' not found` | pycairo 依赖的 cairo 需要一批系统库，它们的 `.pc` 文件不在 `/opt/homebrew/lib/pkgconfig` 里，而在 Homebrew 自带的目录 | `export PKG_CONFIG_PATH="$(brew --prefix)/lib/pkgconfig:$(brew --prefix)/share/pkgconfig:$(brew --prefix)/Library/Homebrew/os/mac/pkgconfig/$(sw_vers -productVersion | cut -d. -f1)"` |
 | 启动就报 `FileNotFoundError: Deng.ttf not found` | 等线字体不是 macOS 自带的，它随 Microsoft Office 安装 | 三选一：装 Office；把 `Deng.ttf` 放进 `~/Library/Fonts/`；或者把 `engine.py` 开头的 `DENGXIAN` 换成别的中文字体（例如已经在回退列表里的冬青黑体 `HIRAGINO`）。换字体后字宽会变，所有页面要重新抽帧检查 |
 | 在 Linux 或 Windows 上找不到字体 | `engine.py` 开头和 `make_covers.py` 开头的字体路径都是 macOS 的绝对路径 | 把这些常量改成本机的字体文件路径。这套流程没有在 macOS 以外跑过 |
 | `FileNotFoundError: build/.../xxx.wav`，或者找不到 `timeline.json` | `timeline.json` 里存的是相对路径，命令不是在仓库根目录执行的 | 所有命令都在仓库根目录执行 |
