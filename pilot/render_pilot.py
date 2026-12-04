@@ -1,8 +1,12 @@
-"""Render the 2-minute pilot video with either pixel or paint teacher overlay."""
+"""Render the pilot clip: pixel world opening, CG whiteboard, explicit vs semi-implicit Euler.
 
-from __future__ import annotations
+Usage:
+  .venv/bin/python pilot/render_pilot.py --audio build/pilot/audio_kl --out build/pilot/pilot_noteacher.mp4
+  .venv/bin/python pilot/render_pilot.py --audio build/pilot/audio_kl --stills 5,30,60
+"""
 
 import argparse
+import functools
 import json
 import math
 import re
@@ -10,664 +14,1045 @@ import subprocess
 import wave
 from pathlib import Path
 
+import cairo
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
-W, H, FPS = 1920, 1080, 30
-SR = 48000
+W, H, FPS, SR = 1920, 1080, 30, 48000
 
-FONT_HAND = "/System/Library/AssetsV2/com_apple_MobileAsset_Font8/00bfc46ccb002b730e29def5116e0a571fb617d8.asset/AssetData/Hannotate.ttc"
-FONT_SANS = "/System/Library/Fonts/Hiragino Sans GB.ttc"
-FONT_MONO = "/System/Library/Fonts/Menlo.ttc"
+HANNOTATE = "/System/Library/AssetsV2/com_apple_MobileAsset_Font8/00bfc46ccb002b730e29def5116e0a571fb617d8.asset/AssetData/Hannotate.ttc"
+FONTS = {
+    "hand": (HANNOTATE, 2),
+    "sub": ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
+    "mono": ("/System/Library/Fonts/Menlo.ttc", 1),
+}
 
-BG_CREAM = (251, 247, 238)
-GRID_COLOR = (234, 227, 213)
-INK = (35, 39, 47)
-MUTED = (107, 114, 128)
-ORANGE = (232, 111, 58)
-ORANGE_BG = (255, 241, 230)
-BLUE = (46, 111, 216)
-BLUE_BG = (234, 242, 255)
-TEAL = (28, 152, 134)
-TEAL_BG = (230, 247, 244)
-RED = (217, 68, 54)
-RED_BG = (253, 236, 235)
-WHITE = (255, 255, 255)
+INK = (45, 45, 52)
+BLUE = (43, 91, 168)
+ORANGE = (232, 131, 58)
+GREEN = (58, 157, 93)
+RED = (217, 72, 59)
+PAPER = (250, 248, 242)
+GRIDC = (226, 231, 238)
 
 
-def clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
-    return max(lo, min(hi, v))
+def rgb(c, a=1.0):
+    return (c[0] / 255, c[1] / 255, c[2] / 255, a)
 
 
-def ease_out_cubic(t: float) -> float:
-    t = clamp(t)
-    return 1.0 - (1.0 - t) ** 3
+def clamp01(x):
+    return 0.0 if x < 0 else 1.0 if x > 1 else x
 
 
-def ease_out_back(t: float) -> float:
-    t = clamp(t)
-    c1, c3 = 1.70158, 2.70158
-    return 1.0 + c3 * (t - 1.0) ** 3 + c1 * (t - 1.0) ** 2
+def ease_out(x):
+    x = clamp01(x)
+    return 1 - (1 - x) ** 3
 
 
-def ease_in_out(t: float) -> float:
-    t = clamp(t)
-    return 3 * t * t - 2 * t * t * t
+def ease_io(x):
+    x = clamp01(x)
+    return x * x * (3 - 2 * x)
 
 
-class Fonts:
-    def __init__(self) -> None:
-        self._cache: dict[tuple[str, int, int], ImageFont.FreeTypeFont] = {}
-
-    def get(self, kind: str, size: int) -> ImageFont.FreeTypeFont:
-        path, idx = {
-            "hand": (FONT_HAND, 2),
-            "hand_reg": (FONT_HAND, 0),
-            "sans": (FONT_SANS, 2),
-            "sans_reg": (FONT_SANS, 0),
-            "mono": (FONT_MONO, 0),
-        }[kind]
-        key = (path, idx, size)
-        if key not in self._cache:
-            self._cache[key] = ImageFont.truetype(path, size, index=idx)
-        return self._cache[key]
+def pop(t, dur=0.6):
+    """Damped-spring scale for pop-ins: 0 before t=0, overshoots, settles to 1."""
+    if t <= 0:
+        return 0.0
+    return 1 - math.exp(-7 * t) * math.cos(14 * t)
 
 
-FONTS = Fonts()
+class Noise1D:
+    def __init__(self, seed):
+        self.g = np.random.default_rng(seed).uniform(-1, 1, 1024)
+
+    def __call__(self, x):
+        i = math.floor(x)
+        f = x - i
+        u = f * f * (3 - 2 * f)
+        a = self.g[i % 1024] * f
+        b = self.g[(i + 1) % 1024] * (f - 1)
+        return 2 * (a + (b - a) * u)
 
 
-def make_grid_bg() -> Image.Image:
-    im = Image.new("RGB", (W, H), BG_CREAM)
-    d = ImageDraw.Draw(im)
-    step = 48
-    for x in range(0, W, step):
-        d.line([(x, 0), (x, H)], fill=GRID_COLOR, width=1)
-    for y in range(0, H, step):
-        d.line([(0, y), (W, y)], fill=GRID_COLOR, width=1)
-    return im
+# ---------- images and text ----------
+
+def pil_to_surface(img):
+    img = img.convert("RGBA")
+    a = np.asarray(img).astype(np.float32)
+    al = a[..., 3:4] / 255
+    rgbp = a[..., :3] * al
+    h, w = a.shape[:2]
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    surf.flush()
+    d = np.ndarray((h, surf.get_stride() // 4, 4), np.uint8, surf.get_data())
+    d[:, :w, 0] = rgbp[..., 2]
+    d[:, :w, 1] = rgbp[..., 1]
+    d[:, :w, 2] = rgbp[..., 0]
+    d[:, :w, 3] = a[..., 3]
+    surf.mark_dirty()
+    return surf
 
 
-def add_sticker_outline(im: Image.Image, radius: int = 8) -> Image.Image:
-    pad = radius + 6
-    canvas = Image.new("RGBA", (im.width + 2 * pad, im.height + 2 * pad), (0, 0, 0, 0))
-    canvas.paste(im, (pad, pad), im)
-    alpha = canvas.getchannel("A")
-    dilated = alpha.filter(ImageFilter.MaxFilter(radius * 2 + 1))
-    outline = Image.new("RGBA", canvas.size, (255, 255, 255, 255))
-    outline.putalpha(dilated)
-    shadow = Image.new("RGBA", canvas.size, (30, 25, 20, 48))
-    shadow.putalpha(dilated.filter(ImageFilter.GaussianBlur(8)))
-    out = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    out.alpha_composite(shadow, (4, 8))
-    out.alpha_composite(outline, (0, 0))
-    out.alpha_composite(canvas, (0, 0))
-    return out
+@functools.lru_cache(maxsize=None)
+def font(key, size):
+    path, idx = FONTS[key]
+    return ImageFont.truetype(path, size, index=idx)
 
 
-def load_teacher_sprites(style: str) -> dict[str, Image.Image]:
-    names = ["explain", "shush", "surprised", "think", "wink", "point"]
-    out: dict[str, Image.Image] = {}
-    target_h = 320 if style == "pixel" else 500
-    resample = Image.Resampling.NEAREST if style == "pixel" else Image.Resampling.LANCZOS
-    for name in names:
-        p = ROOT / "assets/pilot/sprites" / f"{style}_{name}.png"
-        im = Image.open(p).convert("RGBA")
-        scale = target_h / im.height
-        resized = im.resize((int(im.width * scale), target_h), resample)
-        if style == "paint":
-            resized = add_sticker_outline(resized, radius=7)
-        else:
-            resized = add_sticker_outline(resized, radius=4)
-        out[name] = resized
-    return out
+@functools.lru_cache(maxsize=None)
+def text_surface(txt, key, size, color, stroke=0, stroke_color=(255, 255, 255)):
+    f = font(key, size)
+    asc, desc = f.getmetrics()
+    l, _, r, _ = f.getbbox(txt, stroke_width=stroke)
+    pad = 6 + stroke
+    img = Image.new("RGBA", (r - l + 2 * pad, asc + desc + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(img).text((pad - l, pad), txt, font=f, fill=color + (255,),
+                             stroke_width=stroke, stroke_fill=stroke_color + (255,))
+    return pil_to_surface(img)
 
 
-def split_subtitles(text: str, t0: float, dur: float) -> list[tuple[float, float, str]]:
-    parts = [p.strip() for p in re.split(r"(?<=[，。；？])", text) if p.strip()]
-    merged: list[str] = []
-    for p in parts:
-        if merged and len(merged[-1]) + len(p) <= 22:
-            merged[-1] += p
-        else:
-            merged.append(p)
-    total = sum(len(p) for p in merged) or 1
-    out = []
-    cur = t0
-    for p in merged:
-        d = dur * (len(p) / total)
-        out.append((cur, cur + d, p.rstrip("，。；")))
-        cur += d
-    return out
-
-
-def draw_subtitle(im: Image.Image, text: str) -> None:
-    if not text:
+def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1.0,
+              scale=1.0, rot=0.0, stroke=0):
+    if alpha <= 0 or reveal <= 0 or scale <= 0:
         return
-    font = FONTS.get("sans", 34)
-    d = ImageDraw.Draw(im, "RGBA")
-    bbox = d.textbbox((0, 0), text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    pad_x, pad_y = 26, 14
-    cx = 760
-    y1 = H - 34
-    y0 = y1 - th - pad_y * 2
-    x0 = cx - tw // 2 - pad_x
-    x1 = cx + tw // 2 + pad_x
-    d.rounded_rectangle([x0, y0, x1, y1], radius=16, fill=(28, 32, 38, 205))
-    d.text((x0 + pad_x, y0 + pad_y - bbox[1]), text, font=font, fill=(255, 255, 255, 255))
+    s = text_surface(txt, key, size, tuple(color), stroke)
+    w, h = s.get_width(), s.get_height()
+    ox = {"l": 0, "m": w / 2, "r": w}[anchor[0]]
+    oy = {"t": 0, "m": h / 2, "b": h}[anchor[1]]
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(rot)
+    ctx.scale(scale, scale)
+    ctx.translate(-ox, -oy)
+    ctx.rectangle(0, 0, w * clamp01(reveal), h)
+    ctx.clip()
+    ctx.set_source_surface(s, 0, 0)
+    ctx.paint_with_alpha(alpha)
+    ctx.restore()
 
 
-def draw_teacher(
-    im: Image.Image,
-    sprites: dict[str, Image.Image],
-    style: str,
-    expr: str,
-    t: float,
-    since_change: float,
-) -> None:
-    sp = sprites[expr]
-    pop = 1.0 + 0.08 * math.exp(-since_change * 14.0) * math.sin(since_change * 26.0)
-    bob = int(math.sin(t * 2.4) * 5)
-    if abs(pop - 1.0) > 0.005:
-        resample = Image.Resampling.NEAREST if style == "pixel" else Image.Resampling.BILINEAR
-        nw, nh = max(1, int(sp.width * pop)), max(1, int(sp.height * pop))
-        sp = sp.resize((nw, nh), resample)
-    anchor_x = 1710 if style == "pixel" else 1685
-    anchor_y = H - 28 if style == "pixel" else H - 6
-    x = anchor_x - sp.width // 2
-    y = anchor_y - sp.height + bob
-    im.paste(sp, (x, y), sp)
+def text_size(txt, key, size):
+    s = text_surface(txt, key, size, INK)
+    return s.get_width(), s.get_height()
 
 
-def draw_rounded_card(
-    d: ImageDraw.ImageDraw,
-    box: tuple[int, int, int, int],
-    fill: tuple[int, int, int],
-    outline: tuple[int, int, int],
-    width: int = 4,
-    radius: int = 24,
-) -> None:
-    x0, y0, x1, y1 = box
-    d.rounded_rectangle([x0 + 6, y0 + 8, x1 + 6, y1 + 8], radius=radius, fill=(224, 217, 202))
-    d.rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=fill, outline=outline, width=width)
+def draw_image(ctx, surf, x, y, scale=1.0, rot=0.0, anchor=(0.5, 0.5), alpha=1.0, nearest=False):
+    w, h = surf.get_width(), surf.get_height()
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(rot)
+    ctx.scale(scale, scale)
+    ctx.translate(-w * anchor[0], -h * anchor[1])
+    ctx.set_source_surface(surf, 0, 0)
+    ctx.get_source().set_filter(cairo.FILTER_NEAREST if nearest else cairo.FILTER_GOOD)
+    ctx.paint_with_alpha(alpha)
+    ctx.restore()
 
 
-def draw_arrow(
-    d: ImageDraw.ImageDraw,
-    p0: tuple[float, float],
-    p1: tuple[float, float],
-    color: tuple[int, int, int],
-    width: int = 5,
-    head: float = 16,
-) -> None:
-    d.line([p0, p1], fill=color, width=width)
-    ang = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
-    a1 = (p1[0] - head * math.cos(ang - 0.45), p1[1] - head * math.sin(ang - 0.45))
-    a2 = (p1[0] - head * math.cos(ang + 0.45), p1[1] - head * math.sin(ang + 0.45))
-    d.polygon([p1, a1, a2], fill=color)
+# ---------- hand-drawn strokes ----------
+
+def jitter(pts, seed, amp=1.6):
+    n = Noise1D(seed)
+    m = Noise1D(seed + 99)
+    out = []
+    for i, (x, y) in enumerate(pts):
+        out.append((x + amp * n(i * 0.15), y + amp * m(i * 0.15)))
+    return out
 
 
-def simulate_euler(explicit: bool, steps: int = 180, dt: float = 0.14) -> list[tuple[float, float]]:
-    x, v = 1.0, 0.0
+def partial(pts, p):
+    if p >= 1:
+        return pts
+    seg = [math.dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+    total = sum(seg)
+    target = total * clamp01(p)
+    out = [pts[0]]
+    acc = 0.0
+    for i, s in enumerate(seg):
+        if acc + s >= target:
+            f = (target - acc) / s if s else 0
+            x0, y0 = pts[i]
+            x1, y1 = pts[i + 1]
+            out.append((x0 + (x1 - x0) * f, y0 + (y1 - y0) * f))
+            return out
+        out.append(pts[i + 1])
+        acc += s
+    return out
+
+
+def stroke(ctx, pts, p, color, width=5, alpha=1.0, dash=None):
+    if p <= 0:
+        return
+    q = partial(pts, p)
+    if len(q) < 2:
+        return
+    ctx.save()
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    ctx.set_line_width(width)
+    ctx.set_source_rgba(*rgb(color, alpha))
+    if dash:
+        ctx.set_dash(dash)
+    ctx.move_to(*q[0])
+    for pt in q[1:]:
+        ctx.line_to(*pt)
+    ctx.stroke()
+    ctx.restore()
+
+
+def line_pts(x0, y0, x1, y1, n=24):
+    return [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1)]
+
+
+def rect_pts(x, y, w, h, r=18):
+    pts = []
+    corners = [(x + w - r, y + r, -90), (x + w - r, y + h - r, 0), (x + r, y + h - r, 90), (x + r, y + r, 180)]
+    pts += line_pts(x + r, y, x + w - r, y)[:-1]
+    for i, (cx, cy, a0) in enumerate(corners):
+        for k in range(7):
+            a = math.radians(a0 + 90 * k / 6)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+        nxt = [(x + w, y + r, x + w, y + h - r), (x + w - r, y + h, x + r, y + h),
+               (x, y + h - r, x, y + r), None][i]
+        if nxt:
+            pts += line_pts(*nxt)[1:-1]
+    pts.append((x + r + 6, y - 2))
+    return pts
+
+
+def ellipse_pts(cx, cy, rx, ry, a0=-100, turns=1.08, n=90):
+    return [(cx + rx * math.cos(math.radians(a0 + 360 * turns * i / n)),
+             cy + ry * math.sin(math.radians(a0 + 360 * turns * i / n))) for i in range(n + 1)]
+
+
+def arrow(ctx, x0, y0, x1, y1, p, color, width=5, seed=0, head=18):
+    pts = jitter(line_pts(x0, y0, x1, y1), seed, 1.2)
+    stroke(ctx, pts, p, color, width)
+    if p > 0.85:
+        hp = clamp01((p - 0.85) / 0.15)
+        a = math.atan2(y1 - y0, x1 - x0)
+        for da in (2.6, -2.6):
+            ex, ey = x1 + head * math.cos(a + da), y1 + head * math.sin(a + da)
+            stroke(ctx, line_pts(x1, y1, ex, ey, 4), hp, color, width)
+
+
+def fill_round_rect(ctx, x, y, w, h, r, color, alpha=1.0):
+    ctx.save()
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    ctx.close_path()
+    ctx.set_source_rgba(*rgb(color, alpha))
+    ctx.fill()
+    ctx.restore()
+
+
+# ---------- timeline ----------
+
+class Timeline:
+    LEAD, GAP, TRANS, TAIL = 0.7, 0.45, 1.0, 2.2
+
+    def __init__(self, audio_dir):
+        self.lines = json.loads((Path(audio_dir) / "timeline.json").read_text(encoding="utf-8"))
+        t = self.LEAD
+        self.start = {}
+        self.switch = []
+        for i, ln in enumerate(self.lines):
+            self.start[ln["id"]] = t
+            t += ln["duration"] + self.GAP
+            nxt = self.lines[i + 1] if i + 1 < len(self.lines) else None
+            if nxt and nxt["scene"] != ln["scene"]:
+                self.switch.append((t - self.GAP + 0.15, ln["scene"], nxt["scene"]))
+                t += self.TRANS
+        self.total = t + self.TAIL
+        self.by_id = {ln["id"]: ln for ln in self.lines}
+
+    def cue(self, lid, key, frac=0.0):
+        ln = self.by_id[lid]
+        text = ln["text"]
+        idx = text.index(key) + frac * len(key)
+        return self.start[lid] + ln["duration"] * idx / len(text)
+
+    def end(self, lid):
+        return self.start[lid] + self.by_id[lid]["duration"]
+
+    def subtitles(self):
+        out = []
+        for ln in self.lines:
+            text = ln["text"]
+            parts = [p for p in re.split(r"(?<=[。！？；])", text) if p]
+            chunks = []
+            for p in parts:
+                if len(p) > 24:
+                    sub = [s for s in re.split(r"(?<=，)", p) if s]
+                    buf = ""
+                    for s in sub:
+                        if buf and len(buf) + len(s) > 24:
+                            chunks.append(buf)
+                            buf = s
+                        else:
+                            buf += s
+                    if buf:
+                        chunks.append(buf)
+                else:
+                    chunks.append(p)
+            pos = 0
+            for c in chunks:
+                a = self.start[ln["id"]] + ln["duration"] * pos / len(text)
+                pos += len(c)
+                b = self.start[ln["id"]] + ln["duration"] * pos / len(text)
+                out.append((a, b, c.strip("，。；")))
+        return out
+
+
+# ---------- simulations ----------
+
+def sim_mushroom_sway(total):
+    n = int(total * FPS) + 2
+    wind = Noise1D(7)
+    w0, zeta = 2 * math.pi * 1.1, 0.14
+    th, om = 0.0, 0.0
+    out = np.zeros(n)
+    sub = 8
+    dt = 1 / FPS / sub
+    for i in range(n):
+        for k in range(sub):
+            t = (i * sub + k) * dt
+            torque = 22 * (wind(t * 0.6) + 0.35)
+            acc = -w0 * w0 * th - 2 * zeta * w0 * om + torque
+            om += acc * dt
+            th += om * dt
+        out[i] = th
+    return out
+
+
+def euler_explicit(r0, dt, steps):
+    x, v = r0, 0.0
     pts = [(x, v)]
     for _ in range(steps):
-        a = -x
-        if explicit:
-            x = x + v * dt
-            v = v + a * dt
-        else:
-            v = v + a * dt
-            x = x + v * dt
+        x, v = x + v * dt, v - x * dt
         pts.append((x, v))
     return pts
 
 
-def synth_sfx(n_samples: int, events: list[tuple[float, str]]) -> np.ndarray:
-    buf = np.zeros(n_samples, dtype=np.float32)
-    rng = np.random.default_rng(42)
-    for t_sec, kind in events:
-        i0 = int(t_sec * SR)
-        if kind == "whoosh":
-            n = int(0.45 * SR)
-            t = np.linspace(0, 1, n, dtype=np.float32)
-            noise = rng.normal(0, 1, n).astype(np.float32)
-            # Simple low-pass via moving average
-            k = np.ones(18, dtype=np.float32) / 18.0
-            noise = np.convolve(noise, k, mode="same")
-            env = np.maximum(0.0, np.sin(np.pi * t)) ** 1.5
-            sig = noise * env * 0.22
-        elif kind == "pop":
-            n = int(0.11 * SR)
-            t = np.linspace(0, 0.11, n, dtype=np.float32)
-            freq = 360.0 + 480.0 * np.exp(-t * 35.0)
-            phase = 2 * np.pi * np.cumsum(freq) / SR
-            sig = np.sin(phase) * np.exp(-t * 32.0) * 0.18
-        elif kind == "boom":
-            n = int(0.55 * SR)
-            t = np.linspace(0, 0.55, n, dtype=np.float32)
-            freq = 150.0 * np.exp(-t * 5.0) + 38.0
-            phase = 2 * np.pi * np.cumsum(freq) / SR
-            noise = rng.normal(0, 1, n).astype(np.float32) * np.exp(-t * 9.0) * 0.25
-            sig = (np.sin(phase) * np.exp(-t * 6.0) * 0.35 + noise) * 0.75
-        else:
-            continue
-        i1 = min(n_samples, i0 + len(sig))
-        if i1 > i0 >= 0:
-            buf[i0:i1] += sig[: i1 - i0]
-    return buf
+def euler_semi(r0, dt, steps):
+    x, v = r0, 0.0
+    pts = [(x, v)]
+    for _ in range(steps):
+        v = v - x * dt
+        x = x + v * dt
+        pts.append((x, v))
+    return pts
 
 
-def build_audio_mix(timeline: list[dict], starts: dict[str, float], total_dur: float, sfx_events: list[tuple[float, str]], out_wav: Path) -> None:
-    n_samples = int((total_dur + 0.2) * SR)
-    mix = synth_sfx(n_samples, sfx_events)
-    for item in timeline:
-        with wave.open(str(ROOT / item["wav"]), "rb") as wf:
-            raw = wf.readframes(wf.getnframes())
-            arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-        i0 = int(starts[item["id"]] * SR)
-        i1 = min(n_samples, i0 + len(arr))
-        mix[i0:i1] += arr[: i1 - i0] * 0.92
-    peak = float(np.max(np.abs(mix))) or 1.0
-    if peak > 0.95:
-        mix = mix * (0.95 / peak)
-    pcm = (np.clip(mix, -1.0, 1.0) * 32767.0).astype(np.int16)
-    out_wav.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(out_wav), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(SR)
-        wf.writeframes(pcm.tobytes())
+# ---------- scenes ----------
 
+class Pilot:
+    def __init__(self, tl):
+        self.tl = tl
+        bg = Image.open(ROOT / "assets/pilot/world_bg.jpg").convert("RGB").resize((W, H), Image.LANCZOS)
+        self.world_bg = pil_to_surface(bg)
+        mush = Image.open(ROOT / "assets/pilot/sprites/mushroom.png")
+        self.mushroom = pil_to_surface(mush)
+        self.sway = sim_mushroom_sway(tl.total)
+        self.subs = tl.subtitles()
+        self.fly_noise = (Noise1D(11), Noise1D(12))
+        self.fish = [(Noise1D(30 + i), i * 2 * math.pi / 7, 0.55 + 0.08 * (i % 3)) for i in range(7)]
+        self.spiral = euler_explicit(0.5, 0.12, 200)
+        cut = next(i for i, (x, v) in enumerate(self.spiral) if math.hypot(x, v) > 1.75)
+        self.spiral = self.spiral[: cut + 1]
+        self.orbit = euler_semi(0.9, 0.12, 60)
+        self.events = []
+        self._build_cues()
 
-class PilotRenderer:
-    def __init__(self, teacher_style: str, timeline: list[dict]) -> None:
-        self.style = teacher_style
-        self.timeline = timeline
-        self.grid_bg = make_grid_bg()
-        self.world_bg = Image.open(ROOT / "assets/pilot/world_bg.jpg").convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
-        mush = Image.open(ROOT / "assets/pilot/sprites/mushroom.png").convert("RGBA")
-        self.mushroom = mush.resize((int(mush.width * 1.45), int(mush.height * 1.45)), Image.Resampling.NEAREST)
-        self.sprites = load_teacher_sprites(teacher_style)
-        self.exp_pts = simulate_euler(explicit=True, steps=130, dt=0.145)
-        self.semi_pts = simulate_euler(explicit=False, steps=140, dt=0.145)
-
-        # Compute segment start/end times
-        self.starts: dict[str, float] = {}
-        self.ends: dict[str, float] = {}
-        t = 0.4
-        gaps = {"p01_open": 0.55, "p02_cg": 0.55, "p03_euler_a": 0.35, "p04_euler_b": 0.35, "p05_euler_c": 0.9}
-        for item in timeline:
-            self.starts[item["id"]] = t
-            t += item["duration"]
-            self.ends[item["id"]] = t
-            t += gaps[item["id"]]
-        self.total_dur = t
-
-        self.subtitles: list[tuple[float, float, str]] = []
-        for item in timeline:
-            self.subtitles.extend(split_subtitles(item["text"], self.starts[item["id"]], item["duration"]))
-
-        # Expression cues: (time, expr)
-        s = self.starts
-        d = {item["id"]: item["duration"] for item in timeline}
-        self.expr_cues: list[tuple[float, str]] = [
-            (0.0, "explain"),
-            (s["p01_open"] + d["p01_open"] * 0.38, "shush"),
-            (s["p01_open"] + d["p01_open"] * 0.84, "wink"),
-            (s["p02_cg"], "explain"),
-            (s["p02_cg"] + d["p02_cg"] * 0.55, "point"),
-            (s["p02_cg"] + d["p02_cg"] * 0.85, "wink"),
-            (s["p03_euler_a"], "explain"),
-            (s["p03_euler_a"] + d["p03_euler_a"] * 0.25, "think"),
-            (s["p03_euler_a"] + d["p03_euler_a"] * 0.78, "surprised"),
-            (s["p04_euler_b"], "think"),
-            (s["p04_euler_b"] + d["p04_euler_b"] * 0.56, "point"),
-            (s["p05_euler_c"], "explain"),
-            (s["p05_euler_c"] + d["p05_euler_c"] * 0.24, "point"),
-            (s["p05_euler_c"] + d["p05_euler_c"] * 0.62, "wink"),
+    def _build_cues(self):
+        tl = self.tl
+        c = tl.cue
+        self.c = {
+            "tongue": c("p01_open", "吐舌头"),
+            "panel": c("p01_open", "时间轴"),
+            "sweep": c("p01_open", "空空如也"),
+            "zero": c("p01_open", "一个关键帧都没有"),
+            "title": c("p01_open", "这就是程序化动画"),
+            "cg_title": tl.start["p02_cg"],
+            "cg_three": c("p02_cg", "三大块"),
+            "card1": c("p02_cg", "建模"),
+            "card3": c("p02_cg", "渲染"),
+            "card2": c("p02_cg", "夹在中间"),
+            "branch": c("p02_cg", "程序化动画，就是"),
+            "eq": c("p03_euler_a", "方程列出来了"),
+            "ni": c("p03_euler_a", "数值积分"),
+            "code_l": c("p03_euler_a", "最直觉的写法"),
+            "run": c("p03_euler_a", "真跑起来"),
+            "fly": c("p03_euler_a", "直接飞出"),
+            "phase": tl.start["p04_euler_b"],
+            "axes_lab": c("p04_euler_b", "横轴画位置"),
+            "circle": c("p04_euler_b", "封闭的圆圈"),
+            "spiral_a": c("p04_euler_b", "上一拍偏旧的速度"),
+            "spiral_b": c("p04_euler_b", "数值爆炸"),
+            "swap_card": tl.start["p05_euler_c"],
+            "swap": c("p05_euler_c", "对调"),
+            "orbit": c("p05_euler_c", "轨道立刻稳住"),
+            "head_l": c("p05_euler_c", "前一种叫显式欧拉"),
+            "head_r": c("p05_euler_c", "后一种叫半隐式欧拉"),
+            "bad": c("p05_euler_c", "越算越炸的坑"),
+            "core": c("p05_euler_c", "底层核心"),
+        }
+        k = self.c
+        ev = self.events
+        for t, _, _ in tl.switch:
+            ev.append((t, "whoosh", 0.55))
+        ev += [
+            (k["tongue"], "slurp", 0.5), (k["panel"], "pop", 0.45), (k["sweep"], "tick", 0.35),
+            (k["zero"], "pop", 0.5), (k["title"], "ding", 0.45), (k["title"], "pop", 0.4),
+            (k["cg_title"], "pen", 0.3), (k["card1"], "pop", 0.4), (k["card3"], "pop", 0.4),
+            (k["card2"], "pop", 0.45), (k["branch"], "pen", 0.35), (k["branch"] + 0.9, "pen", 0.35),
+            (k["eq"], "pop", 0.35), (k["ni"], "pop", 0.4), (k["code_l"], "pen", 0.35),
+            (k["run"], "boing", 0.35), (k["fly"], "boom", 0.6),
+            (k["phase"], "pen", 0.3), (k["circle"], "pen", 0.3), (k["spiral_a"], "pen", 0.3),
+            (k["spiral_b"], "boom", 0.4), (k["swap_card"], "pen", 0.3), (k["swap"], "whoosh_s", 0.4),
+            (k["orbit"], "ding", 0.35), (k["head_l"], "pop", 0.4), (k["head_r"], "pop", 0.4),
+            (k["core"], "ding", 0.4),
         ]
 
-        self.sfx_events: list[tuple[float, str]] = [
-            (self.ends["p01_open"], "whoosh"),
-            (s["p02_cg"] + d["p02_cg"] * 0.24, "pop"),
-            (s["p02_cg"] + d["p02_cg"] * 0.42, "pop"),
-            (s["p02_cg"] + d["p02_cg"] * 0.56, "pop"),
-            (self.ends["p02_cg"], "whoosh"),
-            (s["p03_euler_a"] + d["p03_euler_a"] * 0.50, "pop"),
-            (s["p03_euler_a"] + d["p03_euler_a"] * 0.86, "boom"),
-            (s["p05_euler_c"] + d["p05_euler_c"] * 0.16, "pop"),
-        ]
+    # ----- world -----
+    def draw_world(self, ctx, t):
+        k = self.c
+        ctx.set_source_rgba(*rgb((252, 247, 232)))
+        ctx.paint()
+        z = 1.0 + 0.04 * clamp01(t / 20)
+        ctx.save()
+        ctx.translate(W / 2, H * 0.6)
+        ctx.scale(z, z)
+        ctx.translate(-W / 2, -H * 0.6)
+        draw_image(ctx, self.world_bg, 0, 0, anchor=(0, 0))
+        self._draw_fish(ctx, t)
+        fi = min(int(t * FPS), len(self.sway) - 1)
+        th = float(self.sway[fi])
+        draw_image(ctx, self.mushroom, 560, 885, scale=2.4, rot=th * 0.5, anchor=(0.5, 0.97), nearest=True)
+        self._draw_fly_tongue(ctx, t)
+        ctx.restore()
+        self._draw_keyframe_panel(ctx, t)
+        if t >= k["title"]:
+            s = pop(t - k["title"])
+            draw_text(ctx, "程序化动画", "hand", 132, BLUE, 960, 330, scale=s, stroke=8)
+            draw_text(ctx, "Procedural Animation", "hand", 40, INK, 960, 425,
+                      alpha=ease_out((t - k["title"] - 0.3) / 0.5), stroke=4)
 
-    def current_expr(self, t: float) -> tuple[str, float]:
-        expr, t0 = self.expr_cues[0]
-        for ct, ce in self.expr_cues:
-            if t >= ct:
-                expr, t0 = ce, ct
-            else:
-                break
-        return expr, t - t0
+    def _draw_fish(self, ctx, t):
+        cx, cy, rx, ry = 984, 822, 300, 78
+        ctx.save()
+        ctx.new_path()
+        ctx.save()
+        ctx.translate(cx, cy)
+        ctx.scale(rx + 30, ry + 14)
+        ctx.arc(0, 0, 1, 0, 2 * math.pi)
+        ctx.restore()
+        ctx.clip()
+        for i, (nz, ph, rr) in enumerate(self.fish):
+            a = ph + 0.55 * t + 0.6 * nz(t * 0.4)
+            r = rr + 0.18 * nz(t * 0.3 + 5)
+            x, y = cx + rx * r * math.cos(a), cy + ry * r * math.sin(a)
+            dx, dy = -rx * math.sin(a), ry * math.cos(a)
+            heading = math.atan2(dy, dx)
+            ctx.save()
+            ctx.translate(x, y)
+            ctx.rotate(heading)
+            wag = 0.35 * math.sin(t * 12 + i)
+            ctx.set_source_rgba(*rgb((240, 120, 50), 0.9))
+            ctx.save()
+            ctx.scale(20, 9)
+            ctx.arc(0, 0, 1, 0, 2 * math.pi)
+            ctx.restore()
+            ctx.fill()
+            ctx.save()
+            ctx.translate(-18, 0)
+            ctx.rotate(wag)
+            ctx.move_to(0, 0)
+            ctx.line_to(-14, -9)
+            ctx.line_to(-14, 9)
+            ctx.close_path()
+            ctx.restore()
+            ctx.fill()
+            ctx.set_source_rgba(1, 1, 1, 0.9)
+            ctx.arc(10, -2, 3, 0, 2 * math.pi)
+            ctx.fill()
+            ctx.restore()
+        ctx.restore()
 
-    def current_subtitle(self, t: float) -> str:
-        for a, b, txt in self.subtitles:
-            if a <= t <= b:
-                return txt
-        return ""
+    def _draw_fly_tongue(self, ctx, t):
+        k = self.c
+        nx, ny = self.fly_noise
+        mouth = (1150, 518)
+        fx = 1010 + 70 * nx(t * 0.8)
+        fy = 380 + 45 * ny(t * 0.8)
+        tt = t - k["tongue"]
+        caught = 0.22 <= tt < 2.2
+        reach = 0.0
+        if 0 <= tt < 0.22:
+            reach = ease_out(tt / 0.22)
+        elif 0.22 <= tt < 0.55:
+            reach = 1 - ease_io((tt - 0.22) / 0.33)
+        if reach > 0 or (0.22 <= tt < 0.55):
+            tx = mouth[0] + (fx - mouth[0]) * reach
+            ty = mouth[1] + (fy - mouth[1]) * reach
+            ctx.save()
+            ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+            ctx.set_source_rgba(*rgb((232, 110, 150)))
+            ctx.set_line_width(12)
+            ctx.move_to(*mouth)
+            ctx.line_to(tx, ty)
+            ctx.stroke()
+            ctx.arc(tx, ty, 11, 0, 2 * math.pi)
+            ctx.fill()
+            ctx.restore()
+            if caught:
+                fx, fy = tx, ty
+        if caught and reach <= 0.02:
+            return
+        alpha = 1.0 if tt < 2.2 else ease_out((tt - 2.2) / 0.6)
+        flap = abs(math.sin(t * 60))
+        ctx.save()
+        ctx.set_source_rgba(0.75, 0.88, 1.0, 0.8 * alpha)
+        for s in (-1, 1):
+            ctx.save()
+            ctx.translate(fx + s * 6, fy - 7)
+            ctx.scale(8, 4 + 4 * flap)
+            ctx.arc(0, 0, 1, 0, 2 * math.pi)
+            ctx.restore()
+            ctx.fill()
+        ctx.set_source_rgba(0.12, 0.12, 0.14, alpha)
+        ctx.arc(fx, fy, 7, 0, 2 * math.pi)
+        ctx.fill()
+        ctx.restore()
 
-    def render_world(self, t: float) -> Image.Image:
-        t0 = self.starts["p01_open"]
-        dur = self.ends["p01_open"] - t0
-        p = clamp((t - t0) / dur)
-        # Subtle camera push-in
-        zoom = 1.0 + 0.035 * ease_in_out(p)
-        nw, nh = int(W * zoom), int(H * zoom)
-        bg = self.world_bg.resize((nw, nh), Image.Resampling.BILINEAR)
-        x0, y0 = (nw - W) // 2, (nh - H) // 2
-        frame = bg.crop((x0, y0, x0 + W, y0 + H))
+    def _draw_keyframe_panel(self, ctx, t):
+        k = self.c
+        if t < k["panel"]:
+            return
+        p = ease_out((t - k["panel"]) / 0.5)
+        y0 = -140 + 200 * p
+        x0, w, h = 430, 1060, 120
+        fill_round_rect(ctx, x0 + 6, y0 + 8, w, h, 18, (0, 0, 0), 0.12)
+        fill_round_rect(ctx, x0, y0, w, h, 18, (255, 255, 255), 0.96)
+        draw_text(ctx, "时间轴", "hand", 34, INK, x0 + 30, y0 + 38, anchor="lm")
+        ty = y0 + 84
+        tx0, tx1 = x0 + 150, x0 + w - 270
+        ctx.set_source_rgba(*rgb(INK, 0.8))
+        ctx.set_line_width(3)
+        ctx.move_to(tx0, ty)
+        ctx.line_to(tx1, ty)
+        ctx.stroke()
+        for i in range(13):
+            x = tx0 + (tx1 - tx0) * i / 12
+            ctx.set_line_width(2)
+            ctx.move_to(x, ty - (12 if i % 4 == 0 else 6))
+            ctx.line_to(x, ty)
+            ctx.stroke()
+            if i % 4 == 0:
+                draw_text(ctx, str(i * 10), "mono", 18, (120, 120, 130), x, ty - 30)
+        sp = ease_io((t - k["sweep"]) / 1.6)
+        if t >= k["sweep"]:
+            px = tx0 + (tx1 - tx0) * sp
+            ctx.set_source_rgba(*rgb(RED))
+            ctx.set_line_width(3)
+            ctx.move_to(px, ty - 40)
+            ctx.line_to(px, ty + 14)
+            ctx.stroke()
+            ctx.move_to(px - 9, ty - 48)
+            ctx.line_to(px + 9, ty - 48)
+            ctx.line_to(px, ty - 36)
+            ctx.close_path()
+            ctx.fill()
+        if t >= k["zero"]:
+            draw_text(ctx, "关键帧：0", "hand", 40, RED, x0 + w - 110, y0 + h / 2, scale=pop(t - k["zero"]))
 
-        # Swaying mushroom on the left grassy spot (smooth pseudo-Perlin wind)
-        angle = 11.0 * math.sin(t * 2.1) + 5.0 * math.sin(t * 3.7 + 1.2)
-        rot = self.mushroom.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
-        mx = int(285 - rot.width // 2)
-        my = int(775 - rot.height)
-        frame.paste(rot, (mx, my), rot)
+    # ----- whiteboard base -----
+    def draw_board(self, ctx):
+        ctx.set_source_rgba(*rgb(PAPER))
+        ctx.paint()
+        ctx.set_source_rgba(*rgb(GRIDC))
+        ctx.set_line_width(1.2)
+        for x in range(0, W + 1, 48):
+            ctx.move_to(x + 0.5, 0)
+            ctx.line_to(x + 0.5, H)
+        for y in range(0, H + 1, 48):
+            ctx.move_to(0, y + 0.5)
+            ctx.line_to(W, y + 0.5)
+        ctx.stroke()
 
-        d = ImageDraw.Draw(frame, "RGBA")
-        # Empty keyframe timeline bar at 38%
-        tl_p = ease_out_cubic((p - 0.36) / 0.10)
-        if tl_p > 0.01:
-            y_bar = int(910 + (1.0 - tl_p) * 140)
-            d.rounded_rectangle([72, y_bar - 18, 1380, y_bar + 54], radius=16, fill=(255, 255, 255, 232), outline=(180, 172, 158, 255), width=3)
-            d.text((98, y_bar - 4), "时间轴", font=FONTS.get("hand", 30), fill=INK)
-            for k in range(13):
-                tx = 225 + k * 78
-                d.line([(tx, y_bar + 2), (tx, y_bar + 34)], fill=(195, 188, 175, 255), width=2)
-            # Playhead
-            ph_x = 225 + int(((t * 110) % 936))
-            d.line([(ph_x, y_bar - 8), (ph_x, y_bar + 44)], fill=ORANGE, width=4)
-            d.rounded_rectangle([1195, y_bar - 6, 1362, y_bar + 42], radius=12, fill=ORANGE_BG, outline=ORANGE, width=3)
-            d.text((1212, y_bar + 2), "关键帧：0", font=FONTS.get("hand", 28), fill=ORANGE)
-
-        # Title pop at 82%
-        title_p = ease_out_back((p - 0.80) / 0.10)
-        if title_p > 0.01:
-            box_w = int(520 * title_p)
-            box_h = int(112 * title_p)
-            cx, cy = 740, 150
-            draw_rounded_card(d, (cx - box_w // 2, cy - box_h // 2, cx + box_w // 2, cy + box_h // 2), WHITE, ORANGE, width=5, radius=24)
-            if title_p > 0.6:
-                d.text((cx - 195, cy - 42), "程序化动画", font=FONTS.get("hand", 74), fill=INK)
-
-        return frame
-
-    def render_cg(self, t: float) -> Image.Image:
-        t0 = self.starts["p02_cg"]
-        dur = self.ends["p02_cg"] - t0
-        p = clamp((t - t0) / dur)
-        frame = self.grid_bg.copy()
-        d = ImageDraw.Draw(frame, "RGBA")
-
-        # Title
-        d.text((90, 62), "计算机图形学 · 三大块", font=FONTS.get("hand", 58), fill=INK)
-        d.line([(90, 138), (690, 138)], fill=ORANGE, width=5)
-
+    # ----- CG three blocks -----
+    def draw_cg(self, ctx, t):
+        k = self.c
+        self.draw_board(ctx)
+        rv = ease_out((t - k["cg_title"]) / 0.9)
+        draw_text(ctx, "计算机图形学", "hand", 76, INK, 960, 110, reveal=rv)
+        stroke(ctx, jitter(line_pts(730, 160, 1190, 160), 3), ease_out((t - k["cg_title"] - 0.5) / 0.6), BLUE, 6)
+        if t >= k["cg_three"]:
+            draw_text(ctx, "三大块", "hand", 34, (120, 120, 130), 1260, 115, anchor="lm",
+                      alpha=ease_out((t - k["cg_three"]) / 0.4))
         cards = [
-            (0.22, (90, 210, 460, 470), BLUE_BG, BLUE, "1. 建模", "Modeling", "解决「长什么样」"),
-            (0.54, (530, 195, 950, 485), ORANGE_BG, ORANGE, "2. 动画与模拟", "Animation & Sim", "解决「怎么动起来」"),
-            (0.38, (1020, 210, 1390, 470), TEAL_BG, TEAL, "3. 渲染", "Rendering", "光线算成屏幕像素"),
+            ("card1", 270, "建模", "长什么样", BLUE, (231, 239, 252)),
+            ("card2", 790, "动画与模拟", "怎么动起来", GREEN, (229, 246, 235)),
+            ("card3", 1310, "渲染", "光怎么变成像素", ORANGE, (253, 238, 226)),
         ]
-        for start_p, box, fill, border, title, sub, desc in cards:
-            cp = ease_out_back((p - start_p) / 0.08)
-            if cp <= 0.01:
+        for key, x, title, sub, col, fill in cards:
+            if t < k[key]:
                 continue
-            dy = int((1.0 - cp) * 35)
-            b = (box[0], box[1] + dy, box[2], box[3] + dy)
-            draw_rounded_card(d, b, fill, border, width=5 if border == ORANGE else 4)
-            d.text((b[0] + 28, b[1] + 28), title, font=FONTS.get("hand", 46), fill=border)
-            d.text((b[0] + 30, b[1] + 92), sub, font=FONTS.get("mono", 22), fill=MUTED)
-            d.text((b[0] + 28, b[1] + 150), desc, font=FONTS.get("sans", 28), fill=INK)
+            s = pop(t - k[key])
+            cx, cy = x + 170, 345
+            ctx.save()
+            ctx.translate(cx, cy)
+            ctx.scale(s, s)
+            ctx.translate(-cx, -cy)
+            if key == "card2":
+                hl = ease_out((t - k[key] - 0.3) / 0.5)
+                fill_round_rect(ctx, x - 14, 206, 368, 278, 26, (255, 226, 110), 0.55 * hl)
+            fill_round_rect(ctx, x, 220, 340, 250, 20, fill)
+            stroke(ctx, jitter(rect_pts(x, 220, 340, 250, 20), hash(key) % 97), 1, col, 5)
+            draw_text(ctx, title, "hand", 54, col, cx, 300)
+            draw_text(ctx, sub, "hand", 32, INK, cx, 370)
+            self._card_icon(ctx, key, cx, 430, t - k[key])
+            ctx.restore()
+        if t >= k["branch"]:
+            tb = t - k["branch"]
+            boxes = [(330, "关键帧", INK), (790, "动作捕捉", INK), (1250, "程序化动画", ORANGE)]
+            for i, (bx, label, col) in enumerate(boxes):
+                ta = tb - 0.25 * i
+                arrow(ctx, 960, 488, bx + 170, 600, ease_out(ta / 0.45), GREEN, 5, seed=40 + i)
+                if ta > 0.35:
+                    s = pop(ta - 0.35)
+                    cx, cy = bx + 170, 660
+                    ctx.save()
+                    ctx.translate(cx, cy)
+                    ctx.scale(s, s)
+                    ctx.translate(-cx, -cy)
+                    fill_round_rect(ctx, bx, 612, 340, 96, 16, (255, 255, 255))
+                    stroke(ctx, jitter(rect_pts(bx, 612, 340, 96, 16), 60 + i), 1, col, 4)
+                    draw_text(ctx, label, "hand", 44, col, cx, cy)
+                    ctx.restore()
+            circ = jitter(ellipse_pts(1420, 660, 230, 82, turns=1.12), 77, 2.5)
+            stroke(ctx, circ, ease_out((tb - 1.3) / 0.7), RED, 6)
+            if tb > 2.0:
+                draw_text(ctx, "今天的主角", "hand", 36, RED, 1420, 790, alpha=ease_out((tb - 2.0) / 0.4))
 
-        if p > 0.58:
-            draw_arrow(d, (468, 340), (522, 340), MUTED, width=5)
-            draw_arrow(d, (958, 340), (1012, 340), MUTED, width=5)
-
-        # Branches under Animation & Sim
-        br_p = ease_out_cubic((p - 0.72) / 0.10)
-        if br_p > 0.01:
-            branches = [
-                (290, "关键帧动画", False),
-                (670, "动作捕捉", False),
-                (1060, "程序化动画", True),
-            ]
-            for bx, label, hi in branches:
-                draw_arrow(d, (740, 492), (bx, 610), ORANGE if hi else MUTED, width=4)
-                bw = 280 if hi else 240
-                draw_rounded_card(
-                    d,
-                    (bx - bw // 2, 620, bx + bw // 2, 725),
-                    ORANGE_BG if hi else WHITE,
-                    ORANGE if hi else (185, 180, 170),
-                    width=5 if hi else 3,
-                    radius=18,
-                )
-                tw = d.textlength(label, font=FONTS.get("hand", 40))
-                d.text((bx - tw / 2, 646), label, font=FONTS.get("hand", 40), fill=ORANGE if hi else INK)
-
-            # Hand-drawn highlight ring around 程序化动画
-            ring_p = clamp((p - 0.85) / 0.09)
-            if ring_p > 0.01:
-                end_deg = int(360 * ring_p)
-                d.arc([902, 602, 1218, 743], start=-110, end=-110 + end_deg, fill=RED, width=6)
-
-        return frame
-
-    def render_euler(self, t: float) -> Image.Image:
-        frame = self.grid_bg.copy()
-        d = ImageDraw.Draw(frame, "RGBA")
-
-        sa, ea = self.starts["p03_euler_a"], self.ends["p03_euler_a"]
-        sb, eb = self.starts["p04_euler_b"], self.ends["p04_euler_b"]
-        sc, ec = self.starts["p05_euler_c"], self.ends["p05_euler_c"]
-        pa = clamp((t - sa) / (ea - sa))
-        pb = clamp((t - sb) / (eb - sb)) if t >= sb else 0.0
-        pc = clamp((t - sc) / (ec - sc)) if t >= sc else 0.0
-
-        # Header
-        if t < sb:
-            header = "数值积分：显式欧拉为什么会飞出屏幕？"
-        elif t < sc:
-            header = "相空间：为什么轨迹会螺旋外扩？"
+    def _card_icon(self, ctx, key, cx, cy, tt):
+        ctx.save()
+        ctx.set_line_width(3)
+        if key == "card1":
+            ctx.set_source_rgba(*rgb(BLUE, 0.8))
+            ctx.arc(cx, cy, 24, 0, 2 * math.pi)
+            ctx.stroke()
+            for sx in (0.35, 0.75):
+                ctx.save()
+                ctx.translate(cx, cy)
+                ctx.scale(sx, 1)
+                ctx.arc(0, 0, 24, 0, 2 * math.pi)
+                ctx.restore()
+                ctx.stroke()
+            ctx.move_to(cx - 24, cy)
+            ctx.line_to(cx + 24, cy)
+            ctx.stroke()
+        elif key == "card2":
+            ctx.set_source_rgba(*rgb(GREEN, 0.9))
+            x = cx + 40 * math.sin(tt * 3.2)
+            ctx.arc(x, cy, 14, 0, 2 * math.pi)
+            ctx.fill()
+            for i in range(1, 4):
+                ctx.set_source_rgba(*rgb(GREEN, 0.25 / i * 2))
+                ctx.arc(cx + 40 * math.sin(tt * 3.2 - 0.18 * i), cy, 14, 0, 2 * math.pi)
+                ctx.fill()
         else:
-            header = "对调两行：半隐式欧拉稳住轨道"
-        d.text((84, 54), header, font=FONTS.get("hand", 52), fill=INK)
-        d.line([(84, 126), (1020, 126)], fill=TEAL if t >= sc + 4.0 else ORANGE, width=5)
+            ctx.set_source_rgba(*rgb(ORANGE, 0.9))
+            ctx.arc(cx, cy - 4, 16, 0, 2 * math.pi)
+            ctx.stroke()
+            for i in range(8):
+                a = i * math.pi / 4 + tt * 0.8
+                ctx.move_to(cx + 22 * math.cos(a), cy - 4 + 22 * math.sin(a))
+                ctx.line_to(cx + 32 * math.cos(a), cy - 4 + 32 * math.sin(a))
+            ctx.stroke()
+        ctx.restore()
 
-        # Left column: Code card (x=84..600, y=170..430)
-        code_p = ease_out_back((pa - 0.46) / 0.08) if t < sb else 1.0
-        if code_p > 0.01:
-            swap_p = ease_in_out((pc - 0.14) / 0.10) if t >= sc else 0.0
-            is_semi = swap_p > 0.5
-            border = TEAL if is_semi else RED
-            bg = TEAL_BG if is_semi else RED_BG
-            title = "半隐式欧拉 (Semi-Implicit)" if is_semi else "显式欧拉 (Explicit Euler)"
-            draw_rounded_card(d, (84, 170, 610, 415), bg, border, width=4)
-            d.text((112, 192), title, font=FONTS.get("hand", 34), fill=border)
-            y_top, y_bot = 264, 330
-            y_x = int(y_top + (y_bot - y_top) * swap_p)
-            y_v = int(y_bot - (y_bot - y_top) * swap_p)
-            d.text((120, y_x), "x = x + v * dt", font=FONTS.get("mono", 32), fill=INK)
-            d.text((120, y_v), "v = v + a * dt", font=FONTS.get("mono", 32), fill=INK)
+    # ----- Euler -----
+    def _code_card(self, ctx, x, y, lines, notes, t_in, t, swap_p=None, notes_alt=None):
+        if t < t_in:
+            return
+        s = pop(t - t_in)
+        w, h = 680, 150
+        ctx.save()
+        ctx.translate(x + w / 2, y + h / 2)
+        ctx.scale(s, s)
+        ctx.translate(-x - w / 2, -y - h / 2)
+        fill_round_rect(ctx, x + 6, y + 8, w, h, 16, (0, 0, 0), 0.08)
+        fill_round_rect(ctx, x, y, w, h, 16, (255, 255, 255))
+        stroke(ctx, jitter(rect_pts(x, y, w, h, 16), int(x) % 50), 1, INK, 3)
+        ys = [y + 48, y + 104]
+        for i, (code, note) in enumerate(zip(lines, notes)):
+            yy = ys[i]
+            xo = 0
+            if swap_p is not None and swap_p > 0:
+                e = ease_io(swap_p)
+                yy = ys[i] + (ys[1 - i] - ys[i]) * e
+                xo = (60 if i == 0 else -60) * math.sin(math.pi * e)
+            draw_text(ctx, code, "mono", 36, INK, x + 36 + xo, yy, anchor="lm",
+                      reveal=ease_out((t - t_in) / 0.6))
+            na = 1.0
+            if swap_p is not None:
+                na = 1 - clamp01(swap_p * 3)
+            draw_text(ctx, note, "hand", 32, (110, 110, 120), x + 380 + xo, yy, anchor="lm", alpha=na)
+        if swap_p is not None and swap_p >= 1 and notes_alt:
+            for i, note in enumerate(notes_alt):
+                draw_text(ctx, note, "hand", 32, GREEN, x + 380, ys[i], anchor="lm",
+                          alpha=ease_out((t - self.c["swap"] - 1.0) / 0.4))
+        ctx.restore()
 
-        # Left bottom: Mushroom spring demo box (x=84..610, y=455..865)
-        draw_rounded_card(d, (84, 455, 610, 865), WHITE, (190, 184, 172), width=3)
-        d.text((110, 474), "弹簧蘑菇实时模拟", font=FONTS.get("hand", 30), fill=MUTED)
-        pivot = (347, 795)
-        if t < sb:
-            if pa < 0.72:
-                ang = 18.0 * math.sin(t * 4.2)
-                off_x, off_y = 0, 0
-            else:
-                k = (pa - 0.72) / 0.28
-                amp = 18.0 * math.exp(k * 2.6)
-                ang = amp * math.sin(t * 7.5)
-                if pa > 0.86:
-                    fly = (pa - 0.86) / 0.14
-                    off_x = int(fly * 620)
-                    off_y = int(-fly * 540)
-                else:
-                    off_x, off_y = 0, 0
-        elif t < sc:
-            off_x, off_y, ang = 9999, 9999, 0.0
+    def _plot(self, ctx, cx, cy, size, t_in, t, lab_t):
+        if t < t_in:
+            return None
+        p = ease_out((t - t_in) / 0.6)
+        half = size / 2
+        arrow(ctx, cx - half, cy, cx + half, cy, p, INK, 3, seed=int(cx), head=14)
+        arrow(ctx, cx, cy + half, cx, cy - half, p, INK, 3, seed=int(cx) + 1, head=14)
+        if t >= lab_t:
+            a = ease_out((t - lab_t) / 0.4)
+            draw_text(ctx, "位置 x", "hand", 30, INK, cx + half - 10, cy + 30, anchor="rm", alpha=a)
+            draw_text(ctx, "速度 v", "hand", 30, INK, cx + 16, cy - half + 10, anchor="lm", alpha=a)
+        sc = half / 1.85
+        return lambda x, v: (cx + x * sc, cy - v * sc)
+
+    def draw_euler(self, ctx, t):
+        k = self.c
+        self.draw_board(ctx)
+        lx, rx = 200, 1040
+        top = 120
+        if t >= k["head_l"]:
+            draw_text(ctx, "显式欧拉", "hand", 50, RED, lx + 340, 66, scale=pop(t - k["head_l"]))
+        if t >= k["head_r"]:
+            draw_text(ctx, "半隐式欧拉", "hand", 50, GREEN, rx + 340, 66, scale=pop(t - k["head_r"]))
+        self._code_card(ctx, lx, top, ["x += v·Δt", "v += a·Δt"], ["① 先挪位置", "② 再改速度"], k["code_l"], t)
+        if t >= k["swap_card"]:
+            sp = clamp01((t - k["swap"]) / 0.9) if t >= k["swap"] else 0.0
+            self._code_card(ctx, rx, top, ["x += v·Δt", "v += a·Δt"], ["① 先挪位置", "② 再改速度"],
+                            k["swap_card"], t, swap_p=sp, notes_alt=["① 先改速度", "② 再挪位置"])
+
+        fade_intro = 1 - ease_out((t - k["phase"]) / 0.5)
+        if fade_intro > 0:
+            if t >= k["eq"]:
+                s = pop(t - k["eq"])
+                fill_round_rect(ctx, lx + 60, 330, 560, 110, 18, (231, 239, 252), fade_intro)
+                draw_text(ctx, "弹簧方程", "hand", 34, BLUE, lx + 100, 385, anchor="lm", alpha=fade_intro, scale=s)
+                draw_text(ctx, "a = −k·x", "mono", 40, INK, lx + 290, 385, anchor="lm", alpha=fade_intro, scale=s)
+            if t >= k["ni"]:
+                s = pop(t - k["ni"])
+                ctx.save()
+                ctx.translate(lx + 340, 590)
+                ctx.rotate(-0.03)
+                ctx.scale(s, s)
+                fill_round_rect(ctx, -270, -100, 540, 200, 10, (255, 236, 140), fade_intro)
+                draw_text(ctx, "数值积分", "hand", 46, (150, 90, 20), 0, -48, alpha=fade_intro)
+                draw_text(ctx, "把时间切成很细的一步", "hand", 32, INK, 0, 14, alpha=fade_intro)
+                draw_text(ctx, "一帧一帧累加着算", "hand", 32, INK, 0, 60, alpha=fade_intro)
+                ctx.restore()
+
+        self._spring_demo(ctx, t)
+
+        to_screen = self._plot(ctx, lx + 340, 560, 470, k["phase"], t, k["axes_lab"])
+        if to_screen:
+            if t >= k["circle"]:
+                cx0, cy0 = to_screen(0, 0)
+                r = to_screen(0.5, 0)[0] - cx0
+                pts = ellipse_pts(cx0, cy0, r, r, a0=0, turns=1.0, n=80)
+                stroke(ctx, pts, ease_out((t - k["circle"]) / 0.8), (140, 140, 150), 3, dash=[10, 8])
+            if t >= k["spiral_a"]:
+                p = clamp01((t - k["spiral_a"]) / max(0.5, k["spiral_b"] - k["spiral_a"]))
+                pts = [to_screen(x, v) for x, v in self.spiral]
+                stroke(ctx, pts, p, RED, 4)
+                tip = partial(pts, p)[-1]
+                ctx.set_source_rgba(*rgb(RED))
+                ctx.arc(tip[0], tip[1], 9, 0, 2 * math.pi)
+                ctx.fill()
+            if t >= k["spiral_b"]:
+                draw_text(ctx, "数值爆炸！", "hand", 56, RED, lx + 640, 380, rot=-0.15,
+                          scale=pop(t - k["spiral_b"]), stroke=6)
+            if t >= k["bad"]:
+                draw_text(ctx, "越算越炸", "hand", 38, RED, lx + 340, 850, alpha=ease_out((t - k["bad"]) / 0.4))
+
+        if t >= k["orbit"]:
+            to_r = self._plot(ctx, rx + 340, 560, 470, k["orbit"], t, k["orbit"] + 0.2)
+            cx0, cy0 = to_r(0, 0)
+            r = to_r(0.5, 0)[0] - cx0
+            stroke(ctx, ellipse_pts(cx0, cy0, r * 1.8, r * 1.8, a0=0, turns=1.0, n=80), 1,
+                   (200, 200, 205), 2, dash=[10, 8])
+            pts = [to_r(x, v) for x, v in self.orbit]
+            p = ease_io((t - k["orbit"] - 0.3) / 1.6)
+            stroke(ctx, pts, p, GREEN, 5)
+            if p >= 1:
+                n = len(self.orbit) - 1
+                ph = (t - k["orbit"] - 1.9) * 12
+                x, v = self.orbit[int(ph) % n]
+                sx, sy = to_r(x, v)
+                ctx.set_source_rgba(*rgb(GREEN))
+                ctx.arc(sx, sy, 10, 0, 2 * math.pi)
+                ctx.fill()
+            elif p > 0:
+                tip = partial(pts, p)[-1]
+                ctx.set_source_rgba(*rgb(GREEN))
+                ctx.arc(tip[0], tip[1], 10, 0, 2 * math.pi)
+                ctx.fill()
+            if t >= k["core"]:
+                draw_text(ctx, "游戏物理引擎的底层核心", "hand", 38, GREEN, rx + 340, 850,
+                          scale=pop(t - k["core"]))
+
+    def _spring_demo(self, ctx, t):
+        k = self.c
+        if t >= k["swap_card"] - 0.2:
+            return
+        lx = 1060
+        ground = 700
+        base_x = 1440
+        appear = ease_out((t - self.tl.start["p03_euler_a"]) / 0.5)
+        if appear <= 0:
+            return
+        if t < k["run"]:
+            xs = 0.2 * math.cos(2 * math.pi * 1.0 * (t - self.tl.start["p03_euler_a"]))
         else:
-            ang = 20.0 * math.sin(t * 4.5)
-            off_x, off_y = 0, 0
-
-        if off_x < 1000:
-            rot = self.mushroom.rotate(ang, resample=Image.Resampling.BICUBIC, expand=True)
-            mx = pivot[0] - rot.width // 2 + off_x
-            my = pivot[1] - rot.height + off_y
-            frame.paste(rot, (mx, my), rot)
-        if (t < sb and pa > 0.86) or (sb <= t < sc):
-            d.rounded_rectangle([168, 610, 526, 706], radius=16, fill=RED_BG, outline=RED, width=4)
-            d.text((208, 634), "数值爆炸 · 飞出屏幕!", font=FONTS.get("hand", 36), fill=RED)
-
-        # Right-center: Phase space plot (x=660..1400, y=170..865)
-        draw_rounded_card(d, (660, 170, 1400, 865), WHITE, (190, 184, 172), width=3)
-        cx, cy = 1030, 530
-        scale = 128.0
-        # Axes
-        d.line([(720, cy), (1340, cy)], fill=(195, 190, 180), width=3)
-        d.line([(cx, 225), (cx, 820)], fill=(195, 190, 180), width=3)
-        d.text((1268, cy + 12), "位置 x", font=FONTS.get("sans", 24), fill=MUTED)
-        d.text((cx + 14, 225), "速度 v", font=FONTS.get("sans", 24), fill=MUTED)
-        d.text((690, 192), "相空间 (Phase Space)", font=FONTS.get("hand", 34), fill=INK)
-
-        # Ideal circle (dashed)
-        r = int(scale)
-        for deg in range(0, 360, 12):
-            a0 = math.radians(deg)
-            a1 = math.radians(deg + 6)
-            d.line(
-                [(cx + r * math.cos(a0), cy - r * math.sin(a0)), (cx + r * math.cos(a1), cy - r * math.sin(a1))],
-                fill=(150, 160, 175),
-                width=3,
-            )
-
-        # Explicit Euler spiral (draws during p04, stays faint during p05)
-        if t >= sb:
-            n_exp = int(clamp((pb - 0.12) / 0.72) * (len(self.exp_pts) - 1)) if t < sc else len(self.exp_pts) - 1
-            if n_exp > 2:
-                pts_xy = [(cx + x * scale, cy - v * scale) for x, v in self.exp_pts[:n_exp]]
-                pts_xy = [(x, y) for x, y in pts_xy if 675 <= x <= 1385 and 210 <= y <= 845]
-                col = (235, 180, 175) if t >= sc + 4.0 else RED
-                if len(pts_xy) > 1:
-                    d.line(pts_xy, fill=col, width=4 if t < sc + 4.0 else 3)
-                    if t < sc:
-                        lx, ly = pts_xy[-1]
-                        d.ellipse([lx - 9, ly - 9, lx + 9, ly + 9], fill=RED)
-
-        # Semi-implicit closed orbit (draws during p05)
-        if t >= sc:
-            n_semi = int(clamp((pc - 0.22) / 0.45) * (len(self.semi_pts) - 1))
-            if n_semi > 2:
-                pts_xy = [(cx + x * scale, cy - v * scale) for x, v in self.semi_pts[:n_semi]]
-                d.line(pts_xy, fill=TEAL, width=5)
-                lx, ly = pts_xy[-1]
-                d.ellipse([lx - 9, ly - 9, lx + 9, ly + 9], fill=TEAL)
-
-        # Legend
-        if t >= sb + 3.0:
-            d.text((690, 816), "● 显式欧拉：螺旋外扩", font=FONTS.get("sans", 24), fill=RED)
-        if t >= sc + 5.0:
-            d.text((1030, 816), "● 半隐式欧拉：闭合稳定", font=FONTS.get("sans", 24), fill=TEAL)
-
-        return frame
-
-    def render_frame(self, t: float) -> Image.Image:
-        t_world_end = self.ends["p01_open"]
-        t_cg_start = self.starts["p02_cg"]
-        t_cg_end = self.ends["p02_cg"]
-        t_euler_start = self.starts["p03_euler_a"]
-
-        if t < t_world_end:
-            frame = self.render_world(t)
-        elif t < t_cg_start:
-            p = ease_in_out((t - t_world_end) / (t_cg_start - t_world_end))
-            f1 = self.render_world(t_world_end - 0.01)
-            f2 = self.render_cg(t_cg_start)
-            dx = int(W * p)
-            frame = Image.new("RGB", (W, H), BG_CREAM)
-            frame.paste(f1, (-dx, 0))
-            frame.paste(f2, (W - dx, 0))
-        elif t < t_cg_end:
-            frame = self.render_cg(t)
-        elif t < t_euler_start:
-            p = ease_in_out((t - t_cg_end) / (t_euler_start - t_cg_end))
-            f1 = self.render_cg(t_cg_end - 0.01)
-            f2 = self.render_euler(t_euler_start)
-            dx = int(W * p)
-            frame = Image.new("RGB", (W, H), BG_CREAM)
-            frame.paste(f1, (-dx, 0))
-            frame.paste(f2, (W - dx, 0))
+            n = int((min(t, k["fly"]) - k["run"]) * FPS)
+            w = 2 * math.pi * 1.0
+            x, v = 0.2 * math.cos(w * (k["run"] - self.tl.start["p03_euler_a"])), 0.0
+            dt = 1 / FPS
+            for _ in range(n):
+                x, v = x + v * dt, v - w * w * x * dt
+            xs = max(-2.4, min(2.4, x))
+        mx = base_x + 110 * xs
+        my = ground
+        rot = 0.0
+        flying = t >= k["fly"]
+        if flying:
+            ft = t - k["fly"]
+            mx += 900 * ft
+            my -= 1400 * ft - 900 * ft * ft
+            rot = 9 * ft
+        ctx.save()
+        ctx.push_group()
+        stroke(ctx, line_pts(lx, ground + 4, 1840, ground + 4), 1, INK, 4)
+        stroke(ctx, line_pts(lx, ground - 190, lx, ground + 4), 1, INK, 6)
+        for i in range(8):
+            y = ground - 180 + i * 24
+            stroke(ctx, line_pts(lx, y, lx - 20, y + 18, 2), 1, INK, 3)
+        if not flying:
+            end_x = mx - 70
         else:
-            frame = self.render_euler(t)
+            end_x = lx + 120 + 30 * math.exp(-6 * (t - k["fly"])) * math.sin(30 * (t - k["fly"]))
+        coils = 14
+        pts = [(lx, ground - 70)]
+        for i in range(1, coils * 2):
+            x = lx + (end_x - lx) * i / (coils * 2)
+            pts.append((x, ground - 70 + (22 if i % 2 else -22)))
+        pts.append((end_x, ground - 70))
+        stroke(ctx, pts, 1, BLUE, 4)
+        draw_image(ctx, self.mushroom, mx, my, scale=1.7, rot=rot, anchor=(0.5, 0.97), nearest=True)
+        if flying and t - k["fly"] < 1.2:
+            ft = t - k["fly"]
+            draw_text(ctx, "嗖——", "hand", 60, RED, base_x + 40, ground - 300,
+                      scale=pop(ft), alpha=1 - clamp01((ft - 0.8) / 0.4), stroke=5)
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(appear * (1 - clamp01((t - k["phase"]) / 0.5) if t > k["phase"] else appear))
+        ctx.restore()
+        if k["run"] <= t < k["fly"]:
+            draw_text(ctx, "越晃越大…", "hand", 40, ORANGE, base_x, ground - 280,
+                      alpha=ease_out((t - k["run"] - 0.6) / 0.5))
 
-        expr, since = self.current_expr(t)
-        draw_teacher(frame, self.sprites, self.style, expr, t, since)
-        draw_subtitle(frame, self.current_subtitle(t))
-        return frame
+    # ----- composition -----
+    def scene_at(self, t):
+        scenes = {"world": self.draw_world, "cg": self.draw_cg, "euler": self.draw_euler}
+        cur = self.tl.lines[0]["scene"]
+        for ts, a, b in self.tl.switch:
+            if t < ts:
+                return [(scenes[cur], 0.0)]
+            if t < ts + 0.9:
+                e = ease_io((t - ts) / 0.9)
+                return [(scenes[a], -W * e), (scenes[b], W * (1 - e))]
+            cur = b
+        return [(scenes[cur], 0.0)]
+
+    def draw_subtitle(self, ctx, t):
+        for a, b, txt in self.subs:
+            if a <= t < b:
+                tw, th = text_size(txt, "sub", 42)
+                fill_round_rect(ctx, 960 - tw / 2 - 18, 1010 - th / 2 - 4, tw + 36, th + 8, 14, (20, 20, 30), 0.6)
+                draw_text(ctx, txt, "sub", 42, (255, 255, 255), 960, 1010)
+                return
+
+    def frame(self, t):
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+        ctx = cairo.Context(surf)
+        for fn, dx in self.scene_at(t):
+            ctx.save()
+            ctx.translate(dx, 0)
+            ctx.rectangle(0, 0, W, H)
+            ctx.clip()
+            fn(ctx, t)
+            ctx.restore()
+        self.draw_subtitle(ctx, t)
+        surf.flush()
+        return surf
 
 
-def main() -> None:
+# ---------- audio ----------
+
+def sfx(name):
+    rng = np.random.default_rng(abs(hash(name)) % 2**32)
+    def env(n, attack, decay):
+        t = np.arange(n) / SR
+        return np.minimum(1, t / max(attack, 1e-4)) * np.exp(-t * decay)
+    if name in ("whoosh", "whoosh_s"):
+        d = 0.75 if name == "whoosh" else 0.45
+        n = int(d * SR)
+        noise = rng.normal(0, 1, n)
+        t = np.arange(n) / SR
+        out = np.zeros(n)
+        y = 0.0
+        for i in range(n):
+            a = 0.02 + 0.25 * math.sin(math.pi * t[i] / d) ** 2
+            y += a * (noise[i] - y)
+            out[i] = y
+        return out * np.sin(np.pi * t / d) ** 2 * 2.5
+    if name == "pop":
+        n = int(0.09 * SR)
+        t = np.arange(n) / SR
+        f = 500 + 900 * t / 0.09
+        return np.sin(2 * np.pi * np.cumsum(f) / SR) * env(n, 0.003, 40)
+    if name == "tick":
+        n = int(0.05 * SR)
+        return rng.normal(0, 1, n) * env(n, 0.001, 120) * 0.6
+    if name == "pen":
+        n = int(0.45 * SR)
+        x = rng.normal(0, 1, n)
+        x = np.diff(x, prepend=0)
+        t = np.arange(n) / SR
+        bumps = 0.5 + 0.5 * np.abs(np.sin(2 * np.pi * 7 * t))
+        return x * bumps * np.sin(np.pi * t / 0.45) * 0.25
+    if name == "boing":
+        n = int(0.6 * SR)
+        t = np.arange(n) / SR
+        f = 220 + 60 * np.sin(2 * np.pi * 9 * t) * np.exp(-3 * t)
+        return np.sin(2 * np.pi * np.cumsum(f) / SR) * env(n, 0.005, 5)
+    if name == "boom":
+        n = int(1.0 * SR)
+        t = np.arange(n) / SR
+        noise = rng.normal(0, 1, n)
+        k = np.ones(40) / 40
+        low = np.convolve(noise, k, mode="same") * 4
+        return (low * env(n, 0.002, 6) + np.sin(2 * np.pi * 55 * t) * env(n, 0.002, 4)) * 0.9
+    if name == "slurp":
+        n = int(0.22 * SR)
+        t = np.arange(n) / SR
+        f = 250 + 1300 * (t / 0.22) ** 1.5
+        return np.sin(2 * np.pi * np.cumsum(f) / SR) * np.sin(np.pi * t / 0.22) * 0.8
+    if name == "ding":
+        n = int(1.4 * SR)
+        t = np.arange(n) / SR
+        return (np.sin(2 * np.pi * 1318 * t) + 0.5 * np.sin(2 * np.pi * 1976 * t)) * env(n, 0.002, 3.5) * 0.6
+    raise KeyError(name)
+
+
+def bgm(total):
+    n = int(total * SR)
+    out = np.zeros(n)
+    beat = 60 / 100
+    chords = [[261.6, 329.6, 392.0], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6], [196.0, 246.9, 293.7]]
+    note_n = int(beat / 2 * SR * 1.8)
+    tt = np.arange(note_n) / SR
+    i = 0
+    t = 0.0
+    while t < total:
+        ch = chords[int(t / (beat * 8)) % 4]
+        f = ch[i % 3] * (2 if (i // 3) % 2 else 1)
+        tone = (np.sin(2 * np.pi * f * tt) + 0.3 * np.sin(4 * np.pi * f * tt)) * np.exp(-tt * 6)
+        s = int(t * SR)
+        e = min(n, s + note_n)
+        out[s:e] += tone[: e - s] * 0.5
+        i += 1
+        t += beat / 2
+    return out
+
+
+def mix_audio(tl, events, path):
+    n = int(tl.total * SR) + SR
+    voice = np.zeros(n)
+    speaking = np.zeros(n)
+    for ln in tl.lines:
+        with wave.open(ln["wav"]) as w:
+            data = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float64) / 32768
+        rms = np.sqrt(np.mean(data ** 2)) + 1e-9
+        data *= 0.12 / rms
+        s = int(tl.start[ln["id"]] * SR)
+        voice[s:s + len(data)] += data
+        speaking[s:s + len(data)] = 1
+    duck = np.convolve(speaking, np.ones(SR // 5) / (SR // 5), mode="same")
+    music = bgm(tl.total + 1)[:n] * 0.06 * (1 - 0.55 * duck)
+    fade = np.minimum(1, (tl.total + 1 - np.arange(n) / SR) / 2.0).clip(0, 1)
+    music *= fade
+    fx = np.zeros(n)
+    cache = {}
+    for t, name, g in events:
+        if name not in cache:
+            s = sfx(name)
+            cache[name] = s / (np.max(np.abs(s)) + 1e-9)
+        s = cache[name]
+        i = int(t * SR)
+        e = min(n, i + len(s))
+        if 0 <= i < n:
+            fx[i:e] += s[: e - i] * g * 0.35
+    mixed = voice + music + fx
+    peak = np.max(np.abs(mixed))
+    if peak > 0.98:
+        mixed *= 0.98 / peak
+    pcm = (mixed * 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(pcm.tobytes())
+
+
+def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--teacher", choices=["pixel", "paint"], required=True)
-    ap.add_argument("--stills-only", action="store_true")
+    ap.add_argument("--audio", default="build/pilot/audio_kl")
+    ap.add_argument("--out", default="build/pilot/pilot_noteacher.mp4")
+    ap.add_argument("--stills")
     args = ap.parse_args()
-
-    timeline = json.loads((ROOT / "build/pilot/audio/timeline.json").read_text())
-    r = PilotRenderer(args.teacher, timeline)
-
-    out_dir = ROOT / "build/pilot"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Save 3 key stills for quick visual verification
-    stills_t = [
-        ("01_world", r.starts["p01_open"] + 21.5),
-        ("02_cg", r.starts["p02_cg"] + 25.0),
-        ("03_euler", r.starts["p05_euler_c"] + 16.0),
-    ]
-    for name, ts in stills_t:
-        r.render_frame(ts).save(out_dir / f"still_{args.teacher}_{name}.jpg", quality=92)
-    if args.stills_only:
-        print("Saved stills for", args.teacher)
+    tl = Timeline(ROOT / args.audio)
+    pilot = Pilot(tl)
+    out = ROOT / args.out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if args.stills:
+        for s in args.stills.split(","):
+            t = float(s)
+            pilot.frame(t).write_to_png(str(out.parent / f"still_{t:05.1f}.png"))
+        print("cues", {k: round(v, 2) for k, v in pilot.c.items()})
+        print("total", round(tl.total, 2))
         return
-
-    mix_wav = out_dir / "mix.wav"
-    if not mix_wav.exists():
-        build_audio_mix(timeline, r.starts, r.total_dur, r.sfx_events, mix_wav)
-
-    out_mp4 = out_dir / f"pilot_{args.teacher}.mp4"
-    cmd = [
-        "ffmpeg", "-y", "-loglevel", "error",
-        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
-        "-i", str(mix_wav),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-shortest",
-        str(out_mp4),
-    ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    n_frames = int(math.ceil(r.total_dur * FPS))
-    assert proc.stdin is not None
-    for f in range(n_frames):
-        im = r.render_frame(f / FPS)
-        proc.stdin.write(im.tobytes())
-        if f % 300 == 0:
-            print(f"[{args.teacher}] {f}/{n_frames} ({100*f/n_frames:.0f}%)", flush=True)
+    wav = out.with_suffix(".wav")
+    mix_audio(tl, pilot.events, wav)
+    nframes = int(tl.total * FPS)
+    proc = subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS),
+         "-i", "-", "-i", str(wav), "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)],
+        stdin=subprocess.PIPE,
+    )
+    for i in range(nframes):
+        surf = pilot.frame(i / FPS)
+        proc.stdin.write(bytes(surf.get_data()))
+        if i % 300 == 0:
+            print(f"frame {i}/{nframes}", flush=True)
     proc.stdin.close()
-    rc = proc.wait()
-    if rc != 0:
-        raise SystemExit(f"ffmpeg failed with {rc}")
-    print("Wrote", out_mp4, f"({r.total_dur:.1f}s)")
+    proc.wait()
+    print("wrote", out, round(tl.total, 1), "s")
 
 
 if __name__ == "__main__":

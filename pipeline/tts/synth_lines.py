@@ -22,8 +22,14 @@ def load_env() -> None:
             os.environ.setdefault(k.strip(), v.strip())
 
 
-def synth(text: str, voice: str, out: Path) -> None:
-    body = json.dumps({"model": "miyang-tts-v1-pro", "input": text, "voice": voice}).encode()
+def synth(text: str, voice: str, out: Path, model: str = "miyang-tts-v1-pro",
+          speed: float | None = None, instructions: str | None = None) -> None:
+    payload = {"model": model, "input": text, "voice": voice, "response_format": "mp3"}
+    if speed:
+        payload["speed"] = speed
+    if instructions:
+        payload["instructions"] = instructions
+    body = json.dumps(payload, ensure_ascii=False).encode()
     req = urllib.request.Request(
         os.environ["ALICE_TTS_BASE_URL"] + "/audio/speech",
         data=body,
@@ -60,6 +66,9 @@ def main() -> None:
     ap.add_argument("lines")
     ap.add_argument("outdir")
     ap.add_argument("--voice", default="coral")
+    ap.add_argument("--model", default="miyang-tts-v1-pro")
+    ap.add_argument("--speed", type=float)
+    ap.add_argument("--instructions")
     args = ap.parse_args()
     load_env()
     out = Path(args.outdir)
@@ -71,7 +80,7 @@ def main() -> None:
         wav = out / f"{line['id']}.wav"
         if not wav.exists():
             print("synth", line["id"])
-            synth(line["text"], args.voice, mp3)
+            synth(line["text"], args.voice, mp3, args.model, args.speed, args.instructions)
             subprocess.run(
                 ["ffmpeg", "-v", "error", "-y", "-i", str(mp3), "-ac", "1", "-ar", "48000", str(wav)],
                 check=True,
