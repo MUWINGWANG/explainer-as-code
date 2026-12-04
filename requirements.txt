@@ -1,0 +1,6 @@
+numpy
+pillow
+pycairo
+fonttools
+# scipy is needed only by the asset-cutting scripts pilot/prep_presenter.py and pilot/prep_sprites.py:
+# scipy

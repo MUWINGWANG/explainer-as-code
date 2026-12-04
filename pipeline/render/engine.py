@@ -1055,6 +1055,15 @@ class Chapter:
         return surf
 
 
+def write_srt(tl, path):
+    """The burnt-in subtitles as an .srt file, with the same text and timing as on screen."""
+    def stamp(t):
+        ms = round(t * 1000)
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    blocks = [f"{i}\n{stamp(a)} --> {stamp(b)}\n{txt}\n" for i, (a, b, txt) in enumerate(tl.subtitles(), 1)]
+    Path(path).write_text("\n".join(blocks), encoding="utf-8")
+
+
 def run(chapter_cls, name):
     ap = argparse.ArgumentParser()
     ap.add_argument("--stills")
@@ -1076,6 +1085,7 @@ def run(chapter_cls, name):
         return
     wav = out.with_suffix(".wav")
     mix_audio(tl, ch.events, wav)
+    write_srt(tl, out.with_suffix(".srt"))
     nframes = int(tl.total * FPS)
     proc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS),
