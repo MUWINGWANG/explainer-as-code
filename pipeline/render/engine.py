@@ -840,6 +840,9 @@ def mix_audio(tl, events, path):
 
 # ---------- chapter base and runner ----------
 
+# glyphs the subtitle font lacks, mapped to the nearest thing it has
+SUB_FALLBACK = str.maketrans({"₀": "0", "₁": "1", "−": "-", "²": "2", "³": "3", "⁴": "4", "⁵": "5"})
+
 class Chapter:
     """Subclasses set SCENES (scene name -> method name) and fill cues, events, camera moves and presenter schedule.
 
@@ -941,6 +944,7 @@ class Chapter:
         cx, cy = self.FOCUS[0] + 10, 1000
         for a, b, txt in self.subs:
             if a <= t < b:
+                txt = txt.translate(SUB_FALLBACK)
                 tw, th = text_size(txt, "sub", 42)
                 fill_round_rect(ctx, cx - tw / 2 - 18, cy - th / 2 - 4, tw + 36, th + 8, 14, (20, 20, 30), 0.6)
                 draw_text(ctx, txt, "sub", 42, (255, 255, 255), cx, cy)

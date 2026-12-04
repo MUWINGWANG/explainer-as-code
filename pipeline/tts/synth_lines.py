@@ -82,7 +82,8 @@ def main() -> None:
         wav = out / f"{line['id']}.wav"
         if not wav.exists():
             print("synth", line["id"])
-            synth(line["text"], args.voice, mp3, args.model, args.speed, args.instructions)
+            # "say" spells out symbols the voice would stumble on; "text" stays as shown in subtitles
+            synth(line.get("say", line["text"]), args.voice, mp3, args.model, args.speed, args.instructions)
             subprocess.run(
                 ["ffmpeg", "-v", "error", "-y", "-i", str(mp3), "-ac", "1", "-ar", "48000", str(wav)],
                 check=True,
