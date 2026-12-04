@@ -32,7 +32,7 @@
 ## 已锁定的风格参数
 
 - **配音**：`miyang/miyang-tts-v2`，音色「开朗姐姐」`zh_female_kailangjiejie_uranus_bigtts`，**语速 `speed=1.1`**。配置在 `pipeline/tts/voice.json`，`synth_lines.py` 默认读取它。
-- **讲解员**：Q 版初音，固定在右下角正面讲解，按配音音量对口型并随机眨眼；主画面缩到 80% 留出位置。素材和面部坐标见 `pilot/prep_presenter.py`。
+- **讲解员**：Q 版初音，固定在右下角，主画面缩到 80% 留出位置。六个姿势（正面、看左、指左、思考、惊讶、开心）共用同一构图，按台词节点切换，画面哪里在动就转向哪里；闭嘴姿势按配音音量对口型并随机眨眼。原图在 `assets/teacher/presenter/`，抠图与面部定位见 `pilot/prep_presenter.py`，姿势时间表在 `render_pilot.py` 的 `Presenter.schedule`。
 
 ## Git 协作习惯
 

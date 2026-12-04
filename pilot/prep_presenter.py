@@ -1,6 +1,7 @@
-"""Cut out the presenter and build a closed-eye overlay for blinking.
+"""Cut out every presenter pose and build blink overlays plus mouth anchors.
 
-Face landmarks are in source-image pixels of assets/teacher/miku_presenter.jpg (864x1152).
+All poses share one 864x1152 framing, so sprites keep full-canvas coordinates
+and the renderer can swap poses without the body jumping.
 """
 
 import json
@@ -12,24 +13,48 @@ from scipy import ndimage
 from scipy.spatial import ConvexHull
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "assets/teacher/miku_presenter.jpg"
+SRC = ROOT / "assets/teacher/presenter"
 OUT = ROOT / "assets/pilot/presenter"
 
 SKIN = (255, 241, 232)
-EYES = [(232, 452, 391, 628), (479, 450, 635, 626)]
-MOUTH = (434, 637)
+POSES = {
+    "front": {"lipsync": True, "blink": True},
+    "look": {"lipsync": True, "blink": True},
+    "point": {"lipsync": True, "blink": True},
+    "think": {"lipsync": True, "blink": True},
+    "surprised": {"lipsync": False, "blink": False},
+    "happy": {"lipsync": False, "blink": False},
+}
+FACE = (180, 380, 700, 720)
 
 
-def cutout(im):
-    arr = np.asarray(im).astype(np.float32)
-    bg_like = np.linalg.norm(arr - 255, axis=2) < 18
+def cutout(arr):
+    bg_like = np.linalg.norm(arr.astype(np.float32) - 255, axis=2) < 18
     labels, n = ndimage.label(bg_like)
     edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
     sizes = ndimage.sum(bg_like, labels, range(1, n + 1))
     big = np.flatnonzero(sizes > 4000) + 1
     fg = ~np.isin(labels, np.union1d(edge[edge > 0], big))
-    fg = ndimage.binary_opening(fg, iterations=1)
-    return fg
+    return ndimage.binary_opening(fg, iterations=1)
+
+
+def find_eyes(arr):
+    x0, y0, x1, y1 = FACE
+    sub = arr[y0:y1, x0:x1].astype(np.float32)
+    iris = (sub[..., 0] < 80) & (sub[..., 1] > 60) & (sub[..., 1] < 130) & (sub[..., 2] > 80) & (sub[..., 2] < 150)
+    iris = ndimage.binary_opening(iris, iterations=3)
+    lab, n = ndimage.label(iris)
+    if n < 2:
+        return []
+    areas = ndimage.sum(iris, lab, range(1, n + 1))
+    ids = np.argsort(areas)[::-1][:2] + 1
+    raw = []
+    for i in ids:
+        ys, xs = np.nonzero(lab == i)
+        raw.append((x0 + xs.min(), y0 + ys.min(), x0 + xs.max(), y0 + ys.max()))
+    raw.sort()
+    (l0, t0, r0, b0), (l1, t1, r1, b1) = raw
+    return [(l0 - 60, t0 - 55, r0 + 20, b0 + 50), (l1 - 20, t1 - 55, r1 + 60, b1 + 50)]
 
 
 def eye_mask(arr, box):
@@ -67,35 +92,52 @@ def eye_mask(arr, box):
     return full
 
 
+def find_mouth(arr, eyes):
+    ey = max(b[3] for b in eyes)
+    cx = (eyes[0][2] + eyes[1][0]) / 2
+    x0, y0, x1, y1 = int(cx - 90), int(ey), int(cx + 90), int(ey + 110)
+    sub = arr[y0:y1, x0:x1].astype(np.float32)
+    m = (sub[..., 0] - sub[..., 1] > 45) & (sub[..., 0] < 215) & (sub[..., 1] < 140)
+    lab, n = ndimage.label(m)
+    areas = ndimage.sum(m, lab, range(1, n + 1))
+    i = int(np.argmax(areas)) + 1
+    ys, xs = np.nonzero(lab == i)
+    return [float(x0 + xs.mean()), float(y0 + ys.mean())], float(xs.max() - xs.min())
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    im = Image.open(SRC).convert("RGB")
-    arr = np.asarray(im)
-    fg = cutout(im)
-    ys, xs = np.nonzero(fg)
-    crop = (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)
-    alpha = Image.fromarray((fg * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.8))
-    rgba = im.convert("RGBA")
-    rgba.putalpha(alpha)
-    rgba.crop(crop).save(OUT / "base.png")
-
-    blink = Image.new("RGBA", im.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(blink)
-    for box in EYES:
-        m = eye_mask(arr, box)
-        layer = Image.new("RGBA", im.size, SKIN + (255,))
-        blink.paste(layer, (0, 0), Image.fromarray((m * 255).astype(np.uint8)))
-        x0, y0, x1, y1 = box
-        cy = y0 + (y1 - y0) * 0.62
-        pts = [(x0 + 10 + (x1 - x0 - 20) * i / 30,
-                cy + 16 * np.sin(np.pi * i / 30)) for i in range(31)]
-        d.line(pts, fill=(45, 30, 30, 255), width=10, joint="curve")
-    blink.crop(crop).save(OUT / "blink.png")
-
-    meta = {"crop": [int(v) for v in crop], "mouth": [MOUTH[0] - int(crop[0]), MOUTH[1] - int(crop[1])],
-            "skin": SKIN}
-    (OUT / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    print(meta)
+    meta = {"skin": SKIN, "poses": {}}
+    for name, opt in POSES.items():
+        im = Image.open(SRC / f"{name}.jpg").convert("RGB")
+        arr = np.asarray(im)
+        fg = cutout(arr)
+        alpha = Image.fromarray((fg * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.8))
+        rgba = im.convert("RGBA")
+        rgba.putalpha(alpha)
+        rgba.save(OUT / f"{name}.png")
+        bottom = int(np.nonzero(fg.any(axis=1))[0].max())
+        info = {"bottom": bottom}
+        eyes = find_eyes(arr) if (opt["blink"] or opt["lipsync"]) else []
+        if opt["blink"] and len(eyes) == 2:
+            blink = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(blink)
+            for box in eyes:
+                m = eye_mask(arr, box)
+                blink.paste(Image.new("RGBA", im.size, SKIN + (255,)), (0, 0),
+                            Image.fromarray((m * 255).astype(np.uint8)))
+                x0, y0, x1, y1 = box
+                cy = y0 + (y1 - y0) * 0.62
+                pts = [(x0 + 18 + (x1 - x0 - 36) * i / 30, cy + 14 * np.sin(np.pi * i / 30)) for i in range(31)]
+                d.line(pts, fill=(45, 30, 30, 255), width=10, joint="curve")
+            blink.save(OUT / f"{name}_blink.png")
+            info["blink"] = True
+        if opt["lipsync"] and len(eyes) == 2:
+            info["mouth"], info["mouth_w"] = find_mouth(arr, eyes)
+        info["eyes"] = [list(map(int, b)) for b in eyes]
+        meta["poses"][name] = info
+        print(name, info)
+    (OUT / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":

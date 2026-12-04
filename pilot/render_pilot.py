@@ -368,7 +368,9 @@ class Pilot:
         self.orbit = euler_semi(0.9, 0.12, 60)
         self.events = []
         self._build_cues()
-        self.teacher = Presenter(tl) if teacher else None
+        self.teacher = Presenter(tl, self.c) if teacher else None
+        if self.teacher:
+            self.events += self.teacher.events()
         self.stage = (20, 20, 0.8) if teacher else (0, 0, 1.0)
 
     def _build_cues(self):
@@ -936,30 +938,75 @@ def sticker(img, outline=7, pad=24):
     return canvas, ((pad + body_x) / canvas.width, (pad + h) / canvas.height), h
 
 
+def star(ctx, x, y, r, color, alpha=1.0):
+    if r <= 0 or alpha <= 0:
+        return
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.move_to(0, -r)
+    for i in range(1, 8):
+        a = -math.pi / 2 + i * math.pi / 4
+        rr = r if i % 2 == 0 else r * 0.32
+        ctx.line_to(rr * math.cos(a), rr * math.sin(a))
+    ctx.close_path()
+    ctx.set_source_rgba(1, 1, 1, alpha)
+    ctx.set_line_width(5)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    ctx.stroke_preserve()
+    ctx.set_source_rgba(*rgb(color, alpha))
+    ctx.fill()
+    ctx.restore()
+
+
 class Presenter:
-    """Fixed bottom-right presenter with amplitude-driven lip sync and blinking."""
+    """Fixed bottom-right presenter: pose follows the action, lips follow the voice."""
 
-    X, SCALE = 1662, 0.66
+    X, SCALE, PAD = 1662, 0.66, 24
+    T_IN = 0.35
+    FADE = 0.16
 
-    def __init__(self, tl):
+    def __init__(self, tl, cues):
         d = ROOT / "assets/pilot/presenter"
         meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
-        base = Image.open(d / "base.png")
-        canvas, (ax, ay), _ = sticker(base, outline=0, pad=24)
-        blink = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        blink.alpha_composite(Image.open(d / "blink.png"), (24, 24))
-        self.base = pil_to_surface(canvas)
-        self.blink = pil_to_surface(blink)
-        self.anchor = (ax * canvas.width, ay * canvas.height)
-        self.mouth = (meta["mouth"][0] + 24, meta["mouth"][1] + 24)
         self.skin = tuple(meta["skin"])
+        self.poses = {}
+        for name, info in meta["poses"].items():
+            canvas, _, _ = sticker(Image.open(d / f"{name}.png"), outline=0, pad=self.PAD)
+            blink = None
+            if info.get("blink"):
+                b = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+                b.alpha_composite(Image.open(d / f"{name}_blink.png"), (self.PAD, self.PAD))
+                blink = pil_to_surface(b)
+            self.poses[name] = dict(surf=pil_to_surface(canvas), blink=blink, bottom=info["bottom"],
+                                    mouth=info.get("mouth"), mouth_w=info.get("mouth_w", 48))
         self.open = self._envelope(tl)
         rng = np.random.default_rng(5)
         self.blinks = []
-        t = 1.5
+        t = 2.0
         while t < tl.total:
             self.blinks.append(t)
             t += rng.uniform(2.5, 5.0)
+        k, c, sw = cues, tl.cue, [s[0] for s in tl.switch]
+        self.schedule = sorted([
+            (0.0, "front"), (c("p01_open", "蘑菇在晃"), "look"), (k["panel"], "point"),
+            (k["zero"], "surprised"), (c("p01_open", "这些动作"), "front"), (k["title"], "happy"),
+            (sw[0], "front"), (k["card1"], "look"), (k["card2"], "point"), (k["branch"] + 1.6, "happy"),
+            (sw[1], "front"), (k["eq"], "look"), (k["ni"], "think"), (k["code_l"], "point"),
+            (k["run"], "look"), (k["fly"], "surprised"),
+            (k["phase"], "think"), (k["axes_lab"], "point"), (k["spiral_a"], "look"),
+            (k["spiral_b"], "surprised"),
+            (k["swap_card"], "front"), (k["swap"], "point"), (k["orbit"], "look"),
+            (k["head_l"], "front"), (k["core"], "happy"),
+        ])
+
+    def events(self):
+        ev = [(self.T_IN, "pop", 0.5), (self.T_IN + 0.05, "ding", 0.25)]
+        for t, pose in self.schedule:
+            if pose == "surprised":
+                ev.append((t, "boing", 0.3))
+            elif pose == "happy":
+                ev.append((t, "ding", 0.2))
+        return ev
 
     @staticmethod
     def _envelope(tl):
@@ -983,20 +1030,24 @@ class Presenter:
             out[i] = v
         return out
 
-    def _blinking(self, t):
-        return any(0 <= t - b < 0.13 for b in self.blinks)
+    def _to_screen(self, pose, px, py, s):
+        return self.X + (px - 432) * s, H + (py - self.poses[pose]["bottom"]) * s
 
-    def _draw_mouth(self, ctx, o):
-        mx, my = self.mouth
+    def _draw_mouth(self, ctx, pose, o):
+        p = self.poses[pose]
+        mx, my = p["mouth"]
+        mx += self.PAD
+        my += self.PAD
+        k = max(0.55, min(1.0, p["mouth_w"] / 48))
         ctx.save()
         ctx.set_source_rgba(*rgb(self.skin))
         ctx.save()
         ctx.translate(mx, my + 1)
-        ctx.scale(36, 15)
+        ctx.scale(36 * k + 2, 15)
         ctx.arc(0, 0, 1, 0, 2 * math.pi)
         ctx.restore()
         ctx.fill()
-        w = 30 + 16 * o
+        w = (30 + 16 * o) * k
         h = 6 + 42 * o
         top = my - 4
         ctx.new_path()
@@ -1025,22 +1076,78 @@ class Presenter:
         ctx.stroke()
         ctx.restore()
 
-    def draw(self, ctx, t):
+    def _draw_pose(self, ctx, t, pose, s, alpha, live):
+        p = self.poses[pose]
         ctx.save()
         ctx.translate(self.X, H)
-        ctx.scale(self.SCALE, self.SCALE)
-        ctx.translate(-self.anchor[0], -self.anchor[1])
-        ctx.set_source_surface(self.base, 0, 0)
+        ctx.scale(s, s)
+        ctx.translate(-(432 + self.PAD), -(p["bottom"] + self.PAD))
+        ctx.push_group()
+        ctx.set_source_surface(p["surf"], 0, 0)
         ctx.get_source().set_filter(cairo.FILTER_BEST)
         ctx.paint()
-        if self._blinking(t):
-            ctx.set_source_surface(self.blink, 0, 0)
+        if live and p["blink"] is not None and any(0 <= t - b < 0.13 for b in self.blinks):
+            ctx.set_source_surface(p["blink"], 0, 0)
             ctx.get_source().set_filter(cairo.FILTER_BEST)
             ctx.paint()
-        o = float(self.open[min(int(t * FPS), len(self.open) - 1)])
-        if o > 0.06:
-            self._draw_mouth(ctx, o)
+        if live and p["mouth"] is not None:
+            o = float(self.open[min(int(t * FPS), len(self.open) - 1)])
+            if o > 0.06:
+                self._draw_mouth(ctx, pose, o)
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(alpha)
         ctx.restore()
+
+    def _entrance_fx(self, ctx, te):
+        cx, cy = self.X, H - 330
+        if te < 0.6:
+            r = 60 + 420 * ease_out(te / 0.6)
+            ctx.save()
+            ctx.set_source_rgba(1, 1, 1, 0.9 * (1 - te / 0.6))
+            ctx.set_line_width(18 * (1 - te / 0.6) + 2)
+            ctx.arc(cx, cy, r, 0, 2 * math.pi)
+            ctx.stroke()
+            ctx.restore()
+        if te < 0.9:
+            for i in range(10):
+                a = i * 2 * math.pi / 10 + 0.3
+                d = 230 + 260 * ease_out(te / 0.9)
+                x, y = cx + d * math.cos(a), cy + d * math.sin(a) * 0.8
+                col = [BLUE, ORANGE, GREEN, (240, 120, 170)][i % 4]
+                star(ctx, x, y, 22 * (1 - 0.5 * te), col, 1 - te / 0.9)
+
+    def _decor(self, ctx, pose, dt, s):
+        if pose == "surprised" and dt < 1.6:
+            x, y = self._to_screen(pose, 20, 120, s)
+            draw_text(ctx, "!", "hand", 110, RED, x, y, rot=-0.2, scale=pop(dt), stroke=7)
+        elif pose == "think":
+            x, y = self._to_screen(pose, 20, 130, s)
+            draw_text(ctx, "?", "hand", 100, BLUE, x, y - 8 * math.sin(dt * 3), rot=-0.15, scale=pop(dt), stroke=7)
+        elif pose == "happy" and dt < 1.8:
+            for i, (px, py) in enumerate([(90, 330), (150, 130), (790, 300)]):
+                x, y = self._to_screen(pose, px, py, s)
+                tw = 0.7 + 0.3 * math.sin(dt * 9 + i * 2)
+                star(ctx, x, y, 26 * pop(dt - 0.1 * i) * tw, (255, 190, 50), 1 - clamp01((dt - 1.3) / 0.5))
+
+    def draw(self, ctx, t):
+        te = t - self.T_IN
+        if te < 0:
+            return
+        enter = pop(te * 1.15)
+        idx = max(i for i, (t0, _) in enumerate(self.schedule) if t0 <= t)
+        t0, pose = self.schedule[idx]
+        dt = t - t0
+        prev = self.schedule[idx - 1][1] if idx > 0 else pose
+        bump = 1 + 0.045 * math.exp(-9 * dt) * math.sin(16 * dt) if prev != pose else 1.0
+        s = self.SCALE * enter * bump
+        self._entrance_fx(ctx, te)
+        if prev != pose and dt < self.FADE:
+            f = dt / self.FADE
+            self._draw_pose(ctx, t, prev, s, 1 - f, False)
+            self._draw_pose(ctx, t, pose, s, f, False)
+        else:
+            self._draw_pose(ctx, t, pose, s, min(1.0, te / 0.08), True)
+        self._decor(ctx, pose, dt, s)
 
 
 # ---------- audio ----------
