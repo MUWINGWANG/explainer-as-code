@@ -2,6 +2,7 @@
 
 import argparse
 import functools
+import glob
 import json
 import math
 import re
@@ -11,17 +12,42 @@ from pathlib import Path
 
 import cairo
 import numpy as np
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
 W, H, FPS, SR = 1920, 1080, 30, 48000
 
-HANNOTATE = "/System/Library/AssetsV2/com_apple_MobileAsset_Font8/00bfc46ccb002b730e29def5116e0a571fb617d8.asset/AssetData/Hannotate.ttc"
-FONTS = {
-    "hand": (HANNOTATE, 2),
-    "sub": ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
-    "mono": ("/System/Library/Fonts/Menlo.ttc", 1),
-}
+
+def _find_font(name):
+    """DengXian ships with Microsoft Office rather than macOS, so look in the places it can live."""
+    for pat in ("/Applications/Microsoft*.app/Contents/Resources/DFonts/", "/Library/Fonts/", str(Path.home() / "Library/Fonts") + "/"):
+        hits = sorted(glob.glob(pat + name))
+        if hits:
+            return hits[0]
+    raise FileNotFoundError(f"{name} not found; install DengXian (it comes with Microsoft Office)")
+
+
+TIMES = ("/System/Library/Fonts/Supplemental/Times New Roman.ttf", 0)
+DENGXIAN = (_find_font("Deng.ttf"), 0)
+MENLO = ("/System/Library/Fonts/Menlo.ttc", 0)
+MENLO_BOLD = ("/System/Library/Fonts/Menlo.ttc", 1)
+HIRAGINO = ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0)
+SYMBOLS = ("/System/Library/Fonts/Apple Symbols.ttf", 0)
+# Latin, digits, Greek and math are set in Times New Roman, Chinese in DengXian; each character takes the first face
+# in its stack that has the glyph. The keys are historical: "hand" = headings and body, "mono" = formulas,
+# "sub" = subtitles all share the text stack; only "code" stays monospaced.
+TEXT_STACK = (TIMES, DENGXIAN, MENLO, HIRAGINO, SYMBOLS)
+CN_STACK = (DENGXIAN, HIRAGINO, TIMES, MENLO, SYMBOLS)
+FONTS = {"hand": TEXT_STACK, "sub": TEXT_STACK, "mono": TEXT_STACK, "code": (MENLO_BOLD, DENGXIAN, HIRAGINO, SYMBOLS)}
+CN_PUNCT = "…—“”‘’"  # shared punctuation that should match the Chinese around it
+# Both families only come in regular and bold; the weight in between is made by thickening the regular outlines
+# by a fraction of the font size. Times New Roman has heavier stems to begin with, so it gets less than the Chinese.
+TEXT_WEIGHT = 0.015
+LATIN_WEIGHT = 0.008
+# Line box around the baseline, in font sizes: its middle is the visual middle of both Chinese glyphs and Latin capitals,
+# so text anchored by its middle sits centred in cards and pills.
+TEXT_ASC, TEXT_DESC = 0.88, 0.24
 
 INK = (45, 45, 52)
 BLUE = (43, 91, 168)
@@ -97,25 +123,70 @@ def pil_to_surface(img):
 
 
 @functools.lru_cache(maxsize=None)
-def font(key, size):
-    path, idx = FONTS[key]
-    return ImageFont.truetype(path, size, index=idx)
+def _face(face, px):
+    return ImageFont.truetype(face[0], px, index=face[1])
+
+
+@functools.lru_cache(maxsize=None)
+def _cmap(face):
+    return frozenset(TTFont(face[0], fontNumber=face[1], lazy=True).getBestCmap())
+
+
+@functools.lru_cache(maxsize=None)
+def face_for(ch, key):
+    """The face a character is drawn in: the first one in its stack that has the glyph."""
+    stack = FONTS[key]
+    if key != "code" and (ord(ch) >= 0x2E80 or ch in CN_PUNCT):
+        stack = CN_STACK
+    for face in stack:
+        if ord(ch) in _cmap(face):
+            return face
+    return stack[0]
+
+
+SUBSCRIPTS = dict(zip("₀₁₂₃₄₅₆₇₈₉", "0123456789"))  # Times New Roman has no subscript digits, so they are set as small lowered digits
+
+
+def text_runs(txt, key):
+    """Split a string into [run, face, subscript] pieces so mixed Chinese and Latin text can be set in two families."""
+    runs = []
+    for ch in txt:
+        sub = ch in SUBSCRIPTS and key != "code"
+        ch = SUBSCRIPTS[ch] if sub else ch
+        face = runs[-1][1] if ch == " " and runs else face_for(ch, key)
+        if runs and runs[-1][1] == face and runs[-1][2] == sub:
+            runs[-1][0] += ch
+        else:
+            runs.append([ch, face, sub])
+    return runs
 
 
 TEXT_SS = 2.0  # text is rasterised larger than nominal so camera push-ins stay sharp
+_RASTER = 2    # ...and drawn at twice that again before being scaled down, so the added weight is not stuck on whole pixels
 
 
 @functools.lru_cache(maxsize=None)
 def text_surface(txt, key, size, color, stroke=0, stroke_color=(255, 255, 255)):
-    f = font(key, round(size * TEXT_SS))
-    sw = round(stroke * TEXT_SS)
-    asc, desc = f.getmetrics()
-    l, _, r, _ = f.getbbox(txt, stroke_width=sw)
-    pad = round((6 + stroke) * TEXT_SS)
-    img = Image.new("RGBA", (r - l + 2 * pad, asc + desc + 2 * pad), (0, 0, 0, 0))
-    ImageDraw.Draw(img).text((pad - l, pad), txt, font=f, fill=color + (255,),
-                             stroke_width=sw, stroke_fill=stroke_color + (255,))
-    return pil_to_surface(img)
+    k = TEXT_SS * _RASTER
+    px = round(size * k)
+    outline = round(stroke * k)
+    pad = round((6 + stroke) * k)
+    runs = []
+    for run, face, sub in text_runs(txt, key):
+        weight = 0 if key == "code" else TEXT_WEIGHT if face in (DENGXIAN, HIRAGINO) else LATIN_WEIGHT
+        runs.append((run, _face(face, round(px * 0.62) if sub else px), round(px * 0.2) if sub else 0, round(px * weight)))
+    width = sum(r[1].getlength(r[0]) for r in runs)
+    img = Image.new("RGBA", (math.ceil(width) + 2 * pad, round((TEXT_ASC + TEXT_DESC) * px) + 2 * pad), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    base = pad + round(TEXT_ASC * px)
+    passes = [(outline, stroke_color)] if outline else []
+    for extra, col in passes + [(0, color)]:
+        x = pad
+        for run, f, drop, bold in runs:
+            d.text((x, base + drop), run, font=f, fill=col + (255,), anchor="ls", stroke_width=extra + bold,
+                   stroke_fill=col + (255,))
+            x += f.getlength(run)
+    return pil_to_surface(img.resize((round(img.width / _RASTER), round(img.height / _RASTER)), Image.LANCZOS))
 
 
 def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1.0,
@@ -840,9 +911,6 @@ def mix_audio(tl, events, path):
 
 # ---------- chapter base and runner ----------
 
-# glyphs the subtitle font lacks, mapped to the nearest thing it has
-SUB_FALLBACK = str.maketrans({"₀": "0", "₁": "1", "−": "-", "²": "2", "³": "3", "⁴": "4", "⁵": "5"})
-
 class Chapter:
     """Subclasses set SCENES (scene name -> method name) and fill cues, events, camera moves and presenter schedule.
 
@@ -895,10 +963,14 @@ class Chapter:
                 cur = b
         return cur
 
+    def fit(self, x0, y0, x1, y1, zmax=None):
+        """The camera that centres the board rect (x0, y0)-(x1, y1) in the free area, as large as it fits."""
+        s = min(self.FREE[0] / (x1 - x0), self.FREE[1] / (y1 - y0), self.STAGE[0] * (zmax or self.ZMAX))
+        return s, self.FOCUS[0] - s * (x0 + x1) / 2, self.FOCUS[1] - s * (y0 + y1) / 2
+
     def look(self, t, x0, y0, x1, y1, dur=1.5, zmax=None):
         """From time t, ease the camera so the board rect (x0, y0)-(x1, y1) fills the free area."""
-        s = min(self.FREE[0] / (x1 - x0), self.FREE[1] / (y1 - y0), self.STAGE[0] * (zmax or self.ZMAX))
-        self._cams.append((t, dur, (s, self.FOCUS[0] - s * (x0 + x1) / 2, self.FOCUS[1] - s * (y0 + y1) / 2)))
+        self._cams.append((t, dur, self.fit(x0, y0, x1, y1, zmax)))
 
     def back(self, t, dur=1.5):
         """From time t, ease the camera back to the scene's default framing."""
@@ -947,7 +1019,6 @@ class Chapter:
         cx, cy = self.FOCUS[0] + 10, 1000
         for a, b, txt in self.subs:
             if a <= t < b:
-                txt = txt.translate(SUB_FALLBACK)
                 tw, th = text_size(txt, "sub", 42)
                 fill_round_rect(ctx, cx - tw / 2 - 18, cy - th / 2 - 4, tw + 36, th + 8, 14, (20, 20, 30), 0.6)
                 draw_text(ctx, txt, "sub", 42, (255, 255, 255), cx, cy)

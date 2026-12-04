@@ -34,6 +34,8 @@
 - **配音**：`miyang/miyang-tts-v2`，音色「开朗姐姐」`zh_female_kailangjiejie_uranus_bigtts`，**语速 `speed=1.1`**。配置在 `pipeline/tts/voice.json`，`synth_lines.py` 默认读取它。
 - **讲解员**：Q 版初音，固定在右下角，位置和大小不变。六个姿势（正面、看左、指左、思考、惊讶、开心）共用同一构图，按台词节点切换，画面哪里在动就转向哪里；闭嘴姿势按配音音量对口型并随机眨眼。原图在 `assets/teacher/presenter/`，抠图与面部定位见 `pilot/prep_presenter.py`，姿势时间表写在各章的 `schedule()` 里。
 - **主画面与镜头**（`pipeline/render/engine.py` 的 `Chapter`）：白板默认按 88% 铺在讲解员左侧（样张时是 80%）；讲到哪一块就用 `look(t, x0, y0, x1, y1)` 把镜头推到那一块，最多再放大 1.3 倍，讲全局时用 `back(t)` 拉回。全程叠加「呼吸感」：幅度 1%、周期 9 秒的缓慢推拉（`Chapter.BREATH`）。像素世界场景用 `world.WORLD_CAM`。讲解员和字幕在屏幕坐标里，不随镜头动。
+- **字体**（`engine.FONTS`）：英文、数字、希腊字母和公式用 Times New Roman，中文用等线（DengXian，随 Microsoft Office 安装，`engine._find_font` 会去 Office 的 `DFonts` 目录找）；同一行里中英混排时按字符自动分段选字体，缺的字形依次回退到 Menlo、冬青黑体、Apple Symbols。两套字都只有常规和粗体，「适中」的字重是在常规体外描一圈细边得到的：中文描 1.5% 字号（`engine.TEXT_WEIGHT`），Times 本身笔画更重，只描 0.8%（`engine.LATIN_WEIGHT`），调这两个数就能整体变粗变细。只有代码卡片用等宽字体（字体键 `"code"`）；`"hand"`、`"mono"`、`"sub"` 三个键是历史名字，现在是同一套字。封面仍是原来的手写体。
+- **版面**：正文不要堆在白板上沿。每一页按「当前屏幕上有的内容」取景：场景开头的取景写进 `SCENE_CAM`（用 `self.fit(x0, y0, x1, y1)` 算），内容多起来再用 `look()` 拉宽或移走，让内容始终落在讲解员左侧、字幕上方那块区域的中间。字号（白板单位）：正文不小于 40，注释不小于 32，只有时间轴刻度这类标注可以到 26；上下两行文字的行距不小于下面那行字号的 1.6 倍。
 - **排版安全区**：默认镜头下，白板坐标 `x > 1594 且 y > 594` 的区域会被讲解员挡住，内容以 `x ≈ 820` 为中轴摆放。
 - **重点讲解时清背景**：在像素世界里讲某一个对象时，先把世界压淡，讲到要点时整屏清成白板，只把主角重画在上面（`World.draw_mushroom` 这类单独重画的方法），标注和文字都落在干净背景上。
 - **插画素材**：需要贴图的讲解素材用 gpt-image-2 生成，`python3.11 pipeline/images/gen_image.py 输出.png "提示词"`（密钥从 `.env` 读，不打印），裁好后放 `assets/illustrations/`，用 `engine.illustration()` 载入；要让它动就用 `grid_mesh` + `draw_mesh` 做网格变形（第 1 集蒙皮页的手臂和摇头表情包就是这样做的）。
@@ -41,7 +43,7 @@
 - **类别先行**：五大分支一律先讲类别（外力驱动 / 节奏与约束 / 目标驱动 / 群体涌现 / 结构生长），角色只是那一类里的一个「例子」。每集开场给出类别定义和同类的其他东西，全程右上角挂「类别｜例子」标签（`series.category_tag`，在 `Chapter.draw_overlay` 里画），小结里再提醒一次规则换个对象照样能用。
 - **合集结构**：共六集。第 1 集 = `chapters/ch01.py`（概念篇）；第 2–6 集一类一集，第 2 集 = `chapters/ep02.py`（① 外力驱动）。每集台词在同名 `_lines.json`，成片在 `build/<名字>/`，集数和标题登记在 `pipeline/render/series.py` 的 `EPISODES`，片尾卡 `series.end_card` 按它自动指向下一集。
 - **每集的分段写法**：一集由几个 mixin 拼成（第 2 集是 `ep02_open.py` 的 `OpenPart` + `ep02_force.py` 的 `ForcePart`：各自的 `setup_*()`、`schedule_*()`、`draw_*`，场景名和 cue 字典带前缀），再由一个很薄的集文件（`ep02.py`）串成一条时间线。固定顺序：上期回顾 → 类别定义 → 例子讲透 → 三件事小结（`series.recap_card`）→ 下期预告 + 片尾卡。
-- **读音**：台词里有 ω₀、ζ、Δt 这类符号时，在 `_lines.json` 里加 `"say"` 字段写成口语读法（「欧米伽零」「泽塔」「德尔塔 t」），`"text"` 保持原样用于字幕和对齐；字幕字体缺的下标由 `engine.SUB_FALLBACK` 兜底。
+- **读音**：台词里有 ω₀、ζ、Δt 这类符号时，在 `_lines.json` 里加 `"say"` 字段写成口语读法（「欧米伽零」「泽塔」「德尔塔 t」），`"text"` 保持原样用于字幕和对齐。
 
 ## Git 协作习惯
 

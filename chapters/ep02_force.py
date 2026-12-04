@@ -514,7 +514,7 @@ class ForcePart:
                 e = ease_io(swap_p)
                 yy = ys[i] + (ys[1 - i] - ys[i]) * e
                 xo = (60 if i == 0 else -60) * math.sin(math.pi * e)
-            draw_text(ctx, code, "mono", 36, INK, x + 36 + xo, yy, anchor="lm", reveal=ease_out((t - t_in) / 0.6))
+            draw_text(ctx, code, "code", 36, INK, x + 36 + xo, yy, anchor="lm", reveal=ease_out((t - t_in) / 0.6))
             na = 1.0 if swap_p is None else 1 - clamp01(swap_p * 3)
             draw_text(ctx, note, "hand", 32, (110, 110, 120), x + 380 + xo, yy, anchor="lm", alpha=na)
         if swap_p is not None and swap_p >= 1 and notes_alt:
@@ -669,7 +669,7 @@ class ForcePart:
                       alpha=1 - ease_out((t - f["rand"] + 0.4) / 0.4))
         if a_rand > 0:
             ctx.push_group()
-            rich(ctx, [("每帧取随机数  ", "hand", 44, RED), ("F = random()", "mono", 40, RED)], x0, 88, anchor="l")
+            rich(ctx, [("每帧取随机数  ", "hand", 44, RED), ("F = random()", "code", 40, RED)], x0, 88, anchor="l")
             yc = 235
             stroke(ctx, line_pts(x0, yc, x1, yc), 1, GREY, 3, dash=[12, 10])
             n = int((t - f["rand"]) * 12)
