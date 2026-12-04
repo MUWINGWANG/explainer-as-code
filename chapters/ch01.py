@@ -13,9 +13,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.render.engine import (
-    BLUE, GREEN, GREY, INK, ORANGE, PURPLE, RED, Chapter, arrow, card, clamp01, draw_image, draw_text, ease_io,
-    ease_out, ellipse_pts, fill_round_rect, jitter, line_pts, pill, pop, pop_soft, rect_pts, rgb, rich, run, sprite,
-    stroke,
+    BLUE, GREEN, GREY, INK, ORANGE, PURPLE, RED, Chapter, arrow, card, clamp01, draw_image, draw_mesh, draw_text,
+    ease_io, ease_out, ellipse_pts, fill_round_rect, grid_mesh, illustration, jitter, line_pts, pill, pop, pop_soft,
+    rect_pts, rgb, rich, run, sprite, stroke, text_size,
 )
 from pipeline.render.world import MUSHROOM_BASE, WORLD_CAM, World, draw_cursor
 
@@ -27,6 +27,7 @@ class Ch01(Chapter):
     SCENE_CAM = {"world": WORLD_CAM, "next": WORLD_CAM}
     TAIL = 4.2
     FADE_OUT = 0.9
+    MEME_GRID = (8, 9)
 
     def setup(self):
         tl, c = self.tl, self.cue
@@ -63,19 +64,28 @@ class Ch01(Chapter):
             "r1": c("c1_recap", "第一"), "r1b": c("c1_recap", "每一帧都拿"),
             "r2": c("c1_recap", "第二"), "r2b": c("c1_recap", "那是绑骨"),
             "r3": c("c1_recap", "第三"), "r3b": c("c1_recap", "规则是人亲手"),
-            "nx_in": tl.start["c1_next"], "nx_back": c("c1_next", "回到这个小世界"),
-            "nx_five": c("c1_next", "五大分支"), "n1": c("c1_next", "蘑菇"), "n2": c("c1_next", "毛毛虫"),
-            "n3": c("c1_next", "变色龙"), "n4": c("c1_next", "鱼群"), "n5": c("c1_next", "藤蔓"),
-            "nx_easy": c("c1_next", "从最简单的那一个"), "bye": c("c1_next", "我们下期见"),
+            "nx_in": tl.start["c1_teaser"], "nx_back": c("c1_teaser", "回到这个小世界"),
+            "nx_five": c("c1_teaser", "五大分支"), "g1": c("c1_teaser", "外力驱动"), "g2": c("c1_teaser", "节奏与约束"),
+            "g3": c("c1_teaser", "目标驱动"), "g4": c("c1_teaser", "群体涌现"), "g5": c("c1_teaser", "结构生长"),
+            "n1": c("c1_teaser", "蘑菇"), "n2": c("c1_teaser", "毛毛虫"), "n3": c("c1_teaser", "变色龙"),
+            "n4": c("c1_teaser", "鱼群"), "n5": c("c1_teaser", "藤蔓"),
+            "nx_easy": c("c1_teaser", "从最简单的那一类"), "bye": c("c1_teaser", "我们下期见"),
         }
         self.world = World(tl.total, tongue_times=[k["tongue"], k["n3"] + 0.1],
                            pokes=[(k["poke1"] + 0.05, 5.0), (k["poke2"] + 0.05, -14.0), (k["n1"], 6.0)])
         self.spr = {n: sprite(n) for n in ["mushroom", "fish_orange", "twig"]}
+        # illustrations generated with gpt-image-2 (pipeline/images/gen_image.py), deformed live by the meshes below
+        self.tex = {"arm": illustration("arm"), "meme": illustration("meme", 460)}
+        w, h = self.tex["arm"].get_width(), self.tex["arm"].get_height()
+        self.arm_mesh = ([(w * i / 20, h * v) for v in self.ARM_ROWS for i in range(21)], grid_mesh(20, 4, w, h)[1])
+        self.meme_mesh = grid_mesh(*self.MEME_GRID, self.tex["meme"].get_width(), self.tex["meme"].get_height())
         ev = self.events
         for key in ["panel", "zero", "card1", "card3", "card2", "kf0", "kf30", "state", "rule", "draw",
                     "d1", "d2", "d3", "p1", "p2", "ex1", "ex2", "ex3", "bd1", "bd2", "r1", "r2", "r3",
                     "n1", "n2", "n3", "n4", "n5"]:
             ev.append((k[key], "pop", 0.4))
+        for key in ["g1", "g2", "g3", "g4", "g5"]:
+            ev.append((k[key], "tick", 0.3))
         for key in ["cg_title", "branch", "interp", "bezier", "next", "la_two", "deform", "bones", "weights",
                     "blend", "rc_three"]:
             ev.append((k[key], "pen", 0.3))
@@ -121,7 +131,7 @@ class Ch01(Chapter):
             (sw[5], "front"), (k["bd1"], "point"), (k["bd2"], "point"), (k["bd2b"], "front"),
             (sw[6], "front"), (k["r1"], "point"), (k["r1b"], "look"), (k["r2"], "point"), (k["r2b"], "front"),
             (k["r3"], "point"), (k["r3b"], "happy"),
-            (sw[7], "think"), (k["nx_back"], "look"), (k["n1"], "point"), (k["nx_easy"], "front"),
+            (sw[7], "think"), (k["nx_back"], "look"), (k["g1"], "front"), (k["n1"], "point"), (k["nx_easy"], "front"),
             (k["bye"], "happy"),
         ]
 
@@ -451,11 +461,15 @@ class Ch01(Chapter):
                 draw_text(ctx, txt, "hand", 42, ORANGE, x, 725, scale=s)
 
     # ----- 1.3 skinning and pipeline -----
+    ARM = (150, 620, 250, 300)  # shoulder x, y; upper-arm and forearm lengths (the hand sits at the far end)
+    ARM_W, ARM_H = 640, 125     # the arm illustration's size on the board
+    ARM_ROWS = (0.0, 0.09, 0.53, 0.97, 1.0)  # mesh rows across the picture; the middle three lie on the sleeve
+
     def _arm(self, t):
-        sx, sy = 150, 600
-        l1, l2 = 330, 290
-        th1 = -0.15 + 0.12 * math.sin(t * 1.3)
-        th2 = -0.8 * (0.5 - 0.5 * math.cos(t * 1.7))
+        """Linear blend skinning of the arm illustration over two bones; returns joints, elbow angle, mesh points."""
+        sx, sy, l1, l2 = self.ARM
+        th1 = -0.10 + 0.10 * math.sin(t * 1.3)
+        th2 = -0.6 * (0.5 - 0.5 * math.cos(t * 1.7))
         ex, ey = sx + l1 * math.cos(th1), sy + l1 * math.sin(th1)
         wx, wy = ex + l2 * math.cos(th1 + th2), ey + l2 * math.sin(th1 + th2)
 
@@ -470,10 +484,10 @@ class Ch01(Chapter):
             return m1(sx + l1 + c * dx - s * dy, sy + s * dx + c * dy)
 
         verts = []
-        for row in (-58, 58):
+        for v in self.ARM_ROWS:
             for i in range(21):
-                x, y = sx + i * 30, sy + row
-                w2 = clamp01((x - (sx + 255)) / 150)
+                x, y = sx - 10 + i * self.ARM_W / 20, sy + (v - 0.5) * self.ARM_H
+                w2 = clamp01((x - (sx + 172)) / 140)
                 a1, b1 = m1(x, y)
                 a2, b2 = m2(x, y)
                 verts.append(((1 - w2) * a1 + w2 * a2, (1 - w2) * b1 + w2 * b2, w2))
@@ -482,42 +496,42 @@ class Ch01(Chapter):
     def draw_skin(self, ctx, t):
         k = self.k
         self.draw_board(ctx)
-        sh, el, wr, th2, verts = self._arm(t - k["bones"] if t > k["bones"] else 0.0)
+        # the arm rests while it is being rigged and only starts to move once it is skinned
+        sh, el, wr, th2, verts = self._arm(max(0.0, t - k["skin"] + 0.3))
         # the arm demo steps aside while the camera is on the pipeline, then comes back for the wide shot
         arm_a = 1 - ease_out((t - k["pipe"] + 0.4) / 0.7) + ease_out((t - k["meme"] + 0.6) / 0.8)
         ctx.push_group()
+        tex = self.tex["arm"]
+        src, tris = self.arm_mesh
+        draw_mesh(ctx, tex, src, [(x, y) for x, y, _ in verts], tris, alpha=ease_out((t - k["sk_in"] - 0.3) / 0.6))
         if t >= k["weights"]:
             a = ease_out((t - k["weights"]) / 0.6)
-            top, bot = verts[:21], verts[21:]
-            ctx.save()
-            ctx.move_to(top[0][0], top[0][1])
-            for v in top[1:]:
-                ctx.line_to(v[0], v[1])
-            for v in reversed(bot):
-                ctx.line_to(v[0], v[1])
-            ctx.close_path()
-            ctx.set_source_rgba(*rgb((150, 205, 120), 0.55 * a))
-            ctx.fill_preserve()
-            ctx.set_source_rgba(*rgb((70, 140, 60), a))
-            ctx.set_line_width(3)
-            ctx.stroke()
-            for x, y, w2 in verts:
-                col = (int(60 + 180 * w2), int(120 - 40 * w2), int(200 - 150 * w2))
-                ctx.set_source_rgba(*rgb(col, a))
-                ctx.arc(x, y, 6, 0, 2 * math.pi)
+            skin = verts[21:84]
+            for j in range(3):
+                stroke(ctx, [(x, y) for x, y, _ in skin[j * 21:(j + 1) * 21]], a, (255, 255, 255), 2, alpha=0.75)
+            for i in range(21):
+                stroke(ctx, [(skin[i + 21 * j][0], skin[i + 21 * j][1]) for j in range(3)], a, (255, 255, 255), 2,
+                       alpha=0.75)
+            for x, y, w2 in skin:
+                col = (int(43 + 189 * w2), int(91 + 40 * w2), int(168 - 110 * w2))
+                ctx.set_source_rgba(1, 1, 1, a)
+                ctx.arc(x, y, 7, 0, 2 * math.pi)
                 ctx.fill()
-            hx, hy, _ = verts[10]
+                ctx.set_source_rgba(*rgb(col, a))
+                ctx.arc(x, y, 5, 0, 2 * math.pi)
+                ctx.fill()
+            hx, hy, _ = skin[7]
             ctx.set_source_rgba(*rgb(RED, a))
             ctx.set_line_width(4)
             ctx.arc(hx, hy, 15, 0, 2 * math.pi)
             ctx.stroke()
-            ctx.restore()
-            stroke(ctx, line_pts(hx, hy - 15, hx - 40, hy - 95, 4), a, RED, 3)
-            draw_text(ctx, "0.7 × 骨1 + 0.3 × 骨2", "hand", 36, RED, hx + 30, hy - 125, anchor="rm", alpha=a)
+            stroke(ctx, line_pts(hx - 6, hy - 15, hx - 40, hy - 78, 4), a, RED, 3)
+            draw_text(ctx, "0.7 × 骨1 + 0.3 × 骨2", "hand", 36, RED, 70, hy - 108, anchor="lm", alpha=a)
         if t >= k["bones"]:
             a = ease_out((t - k["bones"]) / 0.5)
             for (x0, y0), (x1, y1), col in [(sh, el, BLUE), (el, wr, ORANGE)]:
-                stroke(ctx, [(x0, y0), (x1, y1)], a, col, 12)
+                stroke(ctx, [(x0, y0), (x1, y1)], a, (255, 255, 255), 16)
+                stroke(ctx, [(x0, y0), (x1, y1)], a, col, 10)
             for x, y in (sh, el, wr):
                 ctx.set_source_rgba(1, 1, 1, a)
                 ctx.arc(x, y, 12, 0, 2 * math.pi)
@@ -525,8 +539,8 @@ class Ch01(Chapter):
                 ctx.set_source_rgba(*rgb(INK, a))
                 ctx.set_line_width(3)
                 ctx.stroke()
-            draw_text(ctx, "骨1", "hand", 30, BLUE, (sh[0] + el[0]) / 2, (sh[1] + el[1]) / 2 + 80, alpha=a)
-            draw_text(ctx, "骨2", "hand", 30, ORANGE, (el[0] + wr[0]) / 2 + 30, (el[1] + wr[1]) / 2 + 70, alpha=a)
+            draw_text(ctx, "骨1", "hand", 30, BLUE, (sh[0] + el[0]) / 2, (sh[1] + el[1]) / 2 + 98, alpha=a)
+            draw_text(ctx, "骨2", "hand", 30, ORANGE, (el[0] + wr[0]) / 2 + 30, (el[1] + wr[1]) / 2 + 98, alpha=a)
         if t >= k["skin"]:
             rich(ctx, [("v′ = Σ w", "mono", 44, INK), ("i", "mono", 26, INK, 13), (" · M", "mono", 44, INK),
                        ("i", "mono", 26, INK, 13), (" · v", "mono", 44, INK)], 460, 170,
@@ -534,7 +548,7 @@ class Ch01(Chapter):
             draw_text(ctx, "蒙皮", "hand", 52, GREEN, 460, 95, scale=pop(t - k["skin"]))
         if t >= k["angles"]:
             a = ease_out((t - k["angles"]) / 0.4)
-            draw_text(ctx, f"θ = {math.degrees(th2):5.1f}°", "mono", 34, ORANGE, 500, 705, anchor="lm", alpha=a)
+            draw_text(ctx, f"θ = {math.degrees(th2):5.1f}°", "mono", 34, ORANGE, 560, 725, anchor="lm", alpha=a)
         ctx.pop_group_to_source()
         ctx.paint_with_alpha(clamp01(arm_a))
         if t >= k["pipe"]:
@@ -562,36 +576,47 @@ class Ch01(Chapter):
             if t >= k[key]:
                 pill(ctx, 1060 + i * 200, 660, txt, ORANGE, pop(t - k[key]), size=32)
         if t >= k["meme"]:
-            a = ease_out((t - k["meme"]) / 0.5)
-            hx, hy = 210, 790
-            sway = 0.25 * math.sin((t - k["meme"]) * 5)
-            ctx.save()
-            ctx.translate(hx, hy + 50)
-            ctx.rotate(sway)
-            ctx.set_source_rgba(*rgb((255, 226, 200), a))
-            ctx.arc(0, -50, 46, 0, 2 * math.pi)
-            ctx.fill_preserve()
-            ctx.set_source_rgba(*rgb(INK, a))
-            ctx.set_line_width(3)
-            ctx.stroke()
-            for ex in (-16, 16):
-                ctx.arc(ex, -56, 5, 0, 2 * math.pi)
-                ctx.fill()
-            lag = 0.4 * math.sin((t - k["meme"]) * 5 - 1.2)
-            for side in (-1, 1):
-                stroke(ctx, [(side * 40, -80), (side * 70 + 30 * lag, -30), (side * 60 + 50 * lag, 20)], a, (60, 40, 30), 7)
-            ctx.restore()
+            tm = t - k["meme"]
+            a = ease_out(tm / 0.5)
+            self._meme(ctx, tm, a, mesh=ease_out((t - k["live2d"]) / 0.6))
             rich(ctx, [("摇头表情包 = ", "hand", 38, PURPLE), ("正弦 + 弹簧", "hand", 38, ORANGE),
-                       (" → 变形网格", "hand", 38, PURPLE)], 300, 800, anchor="l", alpha=a)
+                       (" → 变形网格", "hand", 38, PURPLE)], 370, 800, anchor="l", alpha=a)
             if t >= k["live2d"]:
-                draw_text(ctx, "（Live2D 把图片切碎拉扯）", "hand", 30, GREY, 1010, 802, anchor="lm",
+                draw_text(ctx, "（Live2D 把图片切碎拉扯）", "hand", 30, GREY, 1080, 802, anchor="lm",
                           alpha=ease_out((t - k["live2d"]) / 0.5))
         if t >= k["fishvine"]:
             a = ease_out((t - k["fishvine"]) / 0.5)
-            draw_image(ctx, self.spr["fish_orange"], 175 + 12 * math.sin(t * 3), 915, scale=0.9, alpha=a, nearest=True)
-            draw_image(ctx, self.spr["twig"], 250, 915, scale=0.9, alpha=a, nearest=True)
+            draw_image(ctx, self.spr["fish_orange"], 400 + 12 * math.sin(t * 3), 915, scale=0.9, alpha=a, nearest=True)
+            draw_image(ctx, self.spr["twig"], 475, 915, scale=0.9, alpha=a, nearest=True)
             rich(ctx, [("鱼群 · 藤蔓 = ", "hand", 38, GREEN), ("程序化", "hand", 38, ORANGE),
-                       (" → 直接改坐标、改结构", "hand", 38, GREEN)], 300, 915, anchor="l", alpha=a)
+                       (" → 直接改坐标、改结构", "hand", 38, GREEN)], 525, 915, anchor="l", alpha=a)
+
+    def _meme(self, ctx, tm, alpha, mesh=0.0):
+        """The head-shake sticker: a deforming grid under the picture, a sine sways the body, a lagging spring the hair."""
+        tex = self.tex["meme"]
+        tw, th = tex.get_width(), tex.get_height()
+        sc = 320 / th
+        x0, y0 = 195 - tw * sc / 2, 720
+        src, tris = self.meme_mesh
+        sway = 0.11 * math.sin(tm * 5)
+        lag = math.sin(tm * 5 - 1.3)
+        px, py = x0 + tw * sc / 2, y0 + th * sc
+        c, s = math.cos(sway), math.sin(sway)
+        dst = []
+        for u, v in src:
+            x, y = x0 + u * sc, y0 + v * sc
+            dx, dy = x - px, y - py
+            x, y = px + c * dx - s * dy, py + s * dx + c * dy
+            side = clamp01((abs(u / tw - 0.5) - 0.2) / 0.3)
+            low = clamp01((v / th - 0.3) / 0.7)
+            dst.append((x + 34 * lag * side * low * low, y))
+        draw_mesh(ctx, tex, src, dst, tris, alpha=alpha)
+        if mesh > 0:
+            nx, ny = self.MEME_GRID
+            for j in range(ny + 1):
+                stroke(ctx, dst[j * (nx + 1):(j + 1) * (nx + 1)], mesh, PURPLE, 1.6, alpha=0.55)
+            for i in range(nx + 1):
+                stroke(ctx, [dst[j * (nx + 1) + i] for j in range(ny + 1)], mesh, PURPLE, 1.6, alpha=0.55)
 
     # ----- 1.3 boundaries -----
     def draw_bound(self, ctx, t):
@@ -666,14 +691,20 @@ class Ch01(Chapter):
             pill(ctx, 880, 125, "下期预告", ORANGE, pop(t - k["nx_back"]), size=42)
         if t >= k["nx_five"]:
             draw_text(ctx, "五大分支", "hand", 124, BLUE, 880, 240, scale=pop(t - k["nx_five"]), stroke=8)
-        spots = [("n1", "① 蘑菇", 360, 735, BLUE), ("n2", "② 毛毛虫", 640, 455, GREEN),
-                 ("n3", "③ 变色龙", 1250, 665, ORANGE), ("n4", "④ 鱼群", 984, 955, PURPLE),
-                 ("n5", "⑤ 藤蔓", 1590, 245, (60, 140, 80))]
-        for key, label, x, y, col in spots:
-            if t >= k[key]:
-                pill(ctx, x, y, label, col, pop(t - k[key]), size=42)
+        # the five categories are named first, in a row; then each one lands on the creature that stands for it
+        cats = [("g1", "n1", "① 外力驱动", "① 蘑菇", 360, 735, BLUE), ("g2", "n2", "② 节奏与约束", "② 毛毛虫", 440, 560, GREEN),
+                ("g3", "n3", "③ 目标驱动", "③ 变色龙", 1250, 665, ORANGE), ("g4", "n4", "④ 群体涌现", "④ 鱼群", 984, 955, PURPLE),
+                ("g5", "n5", "⑤ 结构生长", "⑤ 藤蔓", 1590, 245, (60, 140, 80))]
+        widths = [text_size(c[2], "hand", 34)[0] + 16 for c in cats]
+        x = 880 - (sum(widths) + 24 * 4) / 2
+        for (gkey, nkey, cat, who, sx, sy, col), w in zip(cats, widths):
+            if t >= k[gkey]:
+                pill(ctx, x + w / 2, 352, cat, col, pop(t - k[gkey]), size=34)
+            if t >= k[nkey]:
+                pill(ctx, sx, sy, who, col, pop(t - k[nkey]), size=42)
+            x += w + 24
         if t >= k["nx_easy"]:
-            draw_text(ctx, "从最简单的开始，由浅入深", "hand", 44, INK, 880, 345,
+            draw_text(ctx, "从最简单的一类开始，由浅入深", "hand", 42, INK, 850, 438,
                       reveal=ease_out((t - k["nx_easy"]) / 0.9), stroke=5)
         if t >= k["bye"]:
             tb = t - k["bye"]

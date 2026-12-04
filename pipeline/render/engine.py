@@ -177,6 +177,66 @@ def draw_image(ctx, surf, x, y, scale=1.0, rot=0.0, anchor=(0.5, 0.5), alpha=1.0
     ctx.restore()
 
 
+@functools.lru_cache(maxsize=None)
+def illustration(name, height=None):
+    """A generated illustration from assets/illustrations, optionally resized to a pixel height."""
+    img = Image.open(ROOT / f"assets/illustrations/{name}.png").convert("RGBA")
+    if height:
+        img = img.resize((round(img.width * height / img.height), height), Image.LANCZOS)
+    return pil_to_surface(img)
+
+
+def grid_mesh(nx, ny, w, h):
+    """Source points (row-major, (nx+1)*(ny+1) of them) and triangles for a regular grid over a w×h image."""
+    pts = [(w * i / nx, h * j / ny) for j in range(ny + 1) for i in range(nx + 1)]
+    tris = []
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i
+            b, c, d = a + 1, a + nx + 1, a + nx + 2
+            tris += [(a, b, c), (b, d, c)]
+    return pts, tris
+
+
+def draw_mesh(ctx, surf, src, dst, tris, alpha=1.0, grow=1.0):
+    """Texture-map `surf` through a deformed triangle mesh: one affine per triangle, clipped to that triangle.
+
+    Triangles are grown slightly about their centroid so neighbours overlap and no seams show.
+    """
+    if alpha <= 0:
+        return
+    if alpha < 1:
+        ctx.push_group()
+    for tri in tris:
+        (u0, v0), (u1, v1), (u2, v2) = (src[i] for i in tri)
+        (x0, y0), (x1, y1), (x2, y2) = (dst[i] for i in tri)
+        det = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0)
+        if abs(det) < 1e-9:
+            continue
+        xx = ((x1 - x0) * (v2 - v0) - (x2 - x0) * (v1 - v0)) / det
+        xy = ((x2 - x0) * (u1 - u0) - (x1 - x0) * (u2 - u0)) / det
+        yx = ((y1 - y0) * (v2 - v0) - (y2 - y0) * (v1 - v0)) / det
+        yy = ((y2 - y0) * (u1 - u0) - (y1 - y0) * (u2 - u0)) / det
+        if abs(xx * yy - xy * yx) < 1e-9:
+            continue
+        cx, cy = (x0 + x1 + x2) / 3, (y0 + y1 + y2) / 3
+        ctx.save()
+        for n, (x, y) in enumerate(((x0, y0), (x1, y1), (x2, y2))):
+            dx, dy = x - cx, y - cy
+            d = math.hypot(dx, dy) or 1.0
+            (ctx.line_to if n else ctx.move_to)(x + dx / d * grow, y + dy / d * grow)
+        ctx.close_path()
+        ctx.clip()
+        ctx.transform(cairo.Matrix(xx, yx, xy, yy, x0 - xx * u0 - xy * v0, y0 - yx * u0 - yy * v0))
+        ctx.set_source_surface(surf, 0, 0)
+        ctx.get_source().set_filter(cairo.FILTER_BILINEAR)
+        ctx.paint()
+        ctx.restore()
+    if alpha < 1:
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(alpha)
+
+
 # ---------- hand-drawn strokes ----------
 
 def jitter(pts, seed, amp=1.6):

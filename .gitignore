@@ -35,3 +35,6 @@ output/
 /tts.py
 /world.py
 /test/
+
+# 生成插画的原始大图（裁好的成品在 assets/illustrations/*.png）
+assets/illustrations/*_raw.png

@@ -63,6 +63,16 @@ class World:
         self._fly_tongue(ctx, t)
         ctx.restore()
 
+    def draw_mushroom(self, ctx, t, zoom=1.0, focus=(W / 2, H * 0.6), alpha=1.0):
+        """Just the mushroom, exactly where `draw` puts it; for lifting it above a veil that clears the background."""
+        ctx.save()
+        ctx.translate(*focus)
+        ctx.scale(zoom, zoom)
+        ctx.translate(-focus[0], -focus[1])
+        draw_image(ctx, self.mushroom, *MUSHROOM_BASE, scale=2.4, rot=self.mushroom_angle(t),
+                   anchor=(0.5, 0.97), alpha=alpha, nearest=True)
+        ctx.restore()
+
     def _fish(self, ctx, t):
         cx, cy, rx, ry = POND
         ctx.save()

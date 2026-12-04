@@ -24,6 +24,7 @@ class Ep02Open(Chapter):
     SCENES = {"world": "draw_world", "branches": "draw_branches", "go": "draw_go"}
     SCENE_CAM = {"world": WORLD_CAM}
     TAIL = 2.4
+    CARD = (100, 680, 290, 282)  # first category card: x, y, w, h; each next one steps 300 right and 135 up
 
     def setup(self):
         tl, c = self.tl, self.cue
@@ -31,27 +32,32 @@ class Ep02Open(Chapter):
             "hello": tl.start["e2_open"], "last": c("e2_open", "上一期"), "zero": c("e2_open", "一个关键帧都没有"),
             "rule": c("e2_open", "不存姿势"), "live": c("e2_open", "每一帧的动作"),
             "how": c("e2_open", "那规则到底该怎么写"), "open": c("e2_open", "这一期"),
-            "br_in": tl.start["e2_branch"], "five": c("e2_branch", "五大核心分支"), "b1": c("e2_branch", "蘑菇"), "b2": c("e2_branch", "毛毛虫"),
-            "b3": c("e2_branch", "变色龙"), "b4": c("e2_branch", "鱼群"), "b5": c("e2_branch", "藤蔓"),
-            "stairs": c("e2_branch", "从单个点受力出发"), "detail": c("e2_branch", "数学和工程细节"),
-            "go_in": tl.start["e2_go"], "first": c("e2_go", "第一站"), "wind": c("e2_go", "风一吹"),
-            "poke": c("e2_go", "戳一下"), "dot": c("e2_go", "其实只有一个"), "start": c("e2_go", "我们就从这里出发"),
+            "br_in": tl.start["e2_cats"], "five": c("e2_cats", "五大分支"),
+            "b1": c("e2_cats", "第一类"), "d1": c("e2_cats", "物体自己不出力"), "r1": c("e2_cats", "代表是这朵蘑菇"),
+            "b2": c("e2_cats", "第二类"), "d2": c("e2_cats", "身体按固定的节拍"), "r2": c("e2_cats", "代表是毛毛虫"),
+            "b3": c("e2_cats", "第三类"), "d3": c("e2_cats", "先定好要够到哪儿"), "r3": c("e2_cats", "代表是变色龙"),
+            "b4": c("e2_cats", "第四类"), "d4": c("e2_cats", "每个个体只盯着"), "r4": c("e2_cats", "代表是鱼群"),
+            "b5": c("e2_cats", "第五类"), "d5": c("e2_cats", "连形状本身"), "r5": c("e2_cats", "代表是藤蔓"),
+            "stairs": c("e2_cats", "从单个点受力出发"),
+            "go_in": tl.start["e2_first"], "first": c("e2_first", "第一站"), "cat": c("e2_first", "外力驱动"),
+            "mush": c("e2_first", "就拿这朵"), "wind": c("e2_first", "风一吹"), "poke": c("e2_first", "戳一下"),
+            "dot": c("e2_first", "其实只有一个"), "start": c("e2_first", "我们就从这里出发"),
         }
         self.world = World(tl.total, tongue_times=[k["hello"] + 3.2], pokes=[(k["poke"] + 0.05, -12.0)])
         self.spr = {n: sprite(n) for n in ["mushroom", "cat_head", "cat_seg", "chameleon", "fish_orange",
                                            "fish_blue", "twig", "bud"]}
         ev = self.events
-        for key in ["zero", "b1", "b2", "b3", "b4", "b5", "first"]:
+        for key in ["zero", "b1", "b2", "b3", "b4", "b5", "r1", "r2", "r3", "r4", "r5", "first", "mush"]:
             ev.append((k[key], "pop", 0.4))
-        for key in ["rule", "five", "stairs", "dot"]:
+        for key in ["rule", "five", "stairs", "dot", "d1", "d2", "d3", "d4", "d5"]:
             ev.append((k[key], "pen", 0.3))
         ev += [(k["hello"] + 3.2, "slurp", 0.4), (k["last"] + 0.8, "whoosh_s", 0.4), (k["how"], "boing", 0.3),
                (k["wind"], "whoosh", 0.4), (k["poke"] + 0.05, "boing", 0.55), (k["poke"] + 0.05, "boom", 0.2),
                (k["start"], "ding", 0.4)]
         # the camera climbs the staircase one card at a time, then pulls back for the whole map
         for i, key in enumerate(["b1", "b2", "b3", "b4", "b5"]):
-            cx, cy = 245 + 300 * i + 90, 807 - 135 * i - 40
-            self.look(k[key] - 0.4, cx - 390, cy - 270, cx + 390, cy + 270, dur=1.2, zmax=1.9)
+            cx, cy = self.CARD[0] + 300 * i + self.CARD[2] / 2 + 40, self.CARD[1] - 135 * i + self.CARD[3] / 2 - 15
+            self.look(k[key] - 0.4, cx - 350, cy - 243, cx + 350, cy + 243, dur=1.2, zmax=1.9)
         self.back(k["stairs"] - 0.3)
 
     def schedule(self):
@@ -59,9 +65,9 @@ class Ep02Open(Chapter):
         return [
             (k["hello"] + 0.9, "happy"), (k["last"], "look"), (k["zero"], "point"), (k["rule"], "front"),
             (k["how"], "think"), (k["open"], "happy"),
-            (sw[0], "front"), (k["b1"], "point"), (k["b5"] + 1.0, "look"), (k["stairs"], "front"),
-            (k["detail"], "happy"),
-            (sw[1], "look"), (k["first"] + 0.6, "point"), (k["poke"] + 0.2, "surprised"), (k["dot"], "point"),
+            (sw[0], "front"), (k["b1"], "point"), (k["b3"], "look"), (k["b4"], "point"), (k["r5"], "look"),
+            (k["stairs"], "happy"),
+            (sw[1], "look"), (k["cat"], "point"), (k["poke"] + 0.2, "surprised"), (k["dot"], "point"),
             (k["start"], "happy"),
         ]
 
@@ -104,46 +110,61 @@ class Ep02Open(Chapter):
             draw_text(ctx, "这一期：动手拆开五大分支", "hand", 56, INK, 880, 720,
                       reveal=ease_out((t - k["open"]) / 0.9), stroke=5)
 
-    # ----- the five-branch map -----
+    # ----- the five-branch map: the category comes first, the creature only stands for it -----
     def draw_branches(self, ctx, t):
         k = self.k
         self.draw_board(ctx)
         draw_text(ctx, "五大分支", "hand", 68, INK, 320, 95, scale=pop(t - k["br_in"]))
         stroke(ctx, line_pts(190, 142, 450, 142), ease_out((t - k["br_in"] - 0.4) / 0.6), ORANGE, 6)
+        draw_text(ctx, "按「动作从哪来」分类", "hand", 36, GREY, 320, 190, reveal=ease_out((t - k["br_in"] - 0.8) / 0.9))
         if t >= k["stairs"]:
             p = ease_out((t - k["stairs"]) / 1.4)
-            arrow(ctx, 80, 650, 1270, 110, p, RED, 7, seed=12, head=28)
-            draw_text(ctx, "由浅入深", "hand", 56, RED, 610, 345, rot=-0.43,
+            arrow(ctx, 80, 640, 1270, 100, p, RED, 7, seed=12, head=28)
+            draw_text(ctx, "由浅入深", "hand", 56, RED, 610, 335, rot=-0.43,
                       alpha=ease_out((t - k["stairs"] - 0.8) / 0.5))
-        items = [("b1", "一阶", "外力", "蘑菇", BLUE), ("b2", "二阶", "节奏与约束", "毛毛虫", GREEN),
-                 ("b3", "三阶", "目标与运动学", "变色龙", ORANGE), ("b4", "四阶", "群体与涌现", "鱼群", PURPLE),
-                 ("b5", "五阶", "生长与拓扑", "藤蔓", VINE_GREEN)]
-        for i, (key, lv, kind, who, col) in enumerate(items):
-            x, y, w, h = 100 + i * 300, 700 - i * 135, 290, 215
-            if t < k[key]:
-                # empty slots sketch the staircase before each branch is named
+        items = [("① 外力驱动", "自己不出力", "被推了才会动", "蘑菇", BLUE),
+                 ("② 节奏与约束", "按节拍自己发力", "各节互相拉住", "毛毛虫", GREEN),
+                 ("③ 目标驱动", "先定好要够到哪", "再反推每个关节", "变色龙", ORANGE),
+                 ("④ 群体涌现", "个体只看邻居", "凑一起自然成群", "鱼群", PURPLE),
+                 ("⑤ 结构生长", "连形状本身", "都按规则长出来", "藤蔓", VINE_GREEN)]
+        x0, y0, w, h = self.CARD
+        for i, (cat, l1, l2, who, col) in enumerate(items):
+            x, y, n = x0 + i * 300, y0 - i * 135, str(i + 1)
+            if t < k["b" + n]:
+                # empty slots sketch the staircase before each category is named
                 g = ease_out((t - k["five"] - 0.18 * i) / 0.4)
                 if g > 0:
                     stroke(ctx, rect_pts(x, y, w, h, 18), g, GREY, 3, alpha=0.45, dash=[14, 12])
                     draw_text(ctx, "?", "hand", 72, GREY, x + w / 2, y + h / 2, alpha=0.4 * g)
                 continue
-            s = pop(t - k[key])
+            s = pop(t - k["b" + n])
             card(ctx, x, y, w, h, col, (255, 255, 255), s, seed=i * 5)
             ctx.save()
             ctx.translate(x + w / 2, y + h / 2)
             ctx.scale(s, s)
             ctx.translate(-x - w / 2, -y - h / 2)
-            draw_text(ctx, lv, "hand", 32, col, x + 16, y + 36, anchor="lm")
-            draw_text(ctx, kind, "hand", 28, INK, x + w - 14, y + 36, anchor="rm")
-            draw_text(ctx, who, "hand", 42, col, x + w / 2, y + 180)
-            self._branch_icon(ctx, i, x + w / 2, y + 108, t - k[key])
+            draw_text(ctx, cat, "hand", 40, col, x + w / 2, y + 44)
+            td = t - k["d" + n]
+            draw_text(ctx, l1, "hand", 28, INK, x + w / 2, y + 92, reveal=ease_out(td / 0.6))
+            draw_text(ctx, l2, "hand", 28, INK, x + w / 2, y + 128, reveal=ease_out((td - 0.9) / 0.6))
+            tr = t - k["r" + n]
+            if tr >= 0:
+                a = ease_out(tr / 0.4)
+                stroke(ctx, line_pts(x + 22, y + 156, x + w - 22, y + 156, 6), a, col, 2, alpha=0.5, dash=[8, 8])
+                draw_text(ctx, "代表", "hand", 24, GREY, x + 24, y + 182, anchor="lm", alpha=a)
+                draw_text(ctx, who, "hand", 34, col, x + w - 24, y + 182, anchor="rm", alpha=a)
+                ctx.save()
+                ctx.translate(x + w / 2, y + 232)
+                ctx.scale(pop(tr), pop(tr))
+                self._branch_icon(ctx, i, 0, 0, tr)
+                ctx.restore()
             ctx.restore()
 
     def _branch_icon(self, ctx, i, x, y, tt):
         sp = self.spr
         if i == 0:
             rot = 0.18 * math.sin(tt * 4) * math.exp(-0.3 * tt) + 0.03 * math.sin(tt * 2)
-            draw_image(ctx, sp["mushroom"], x, y + 42, scale=0.9, rot=rot, anchor=(0.5, 0.97), nearest=True)
+            draw_image(ctx, sp["mushroom"], x, y + 40, scale=0.78, rot=rot, anchor=(0.5, 0.97), nearest=True)
         elif i == 1:
             for j in range(5):
                 draw_image(ctx, sp["cat_seg"], x + 40 - j * 22, y + 8 * math.sin(tt * 5 - j * 0.8), scale=0.62, nearest=True)
@@ -160,7 +181,7 @@ class Ep02Open(Chapter):
             if g >= 1:
                 draw_image(ctx, sp["bud"], x + 22, y - 30, scale=0.7 * pop(tt - 1.5), nearest=True)
 
-    # ----- first stop: the mushroom is one point pushed by a force -----
+    # ----- first stop: external force; the world is cleared away so only the mushroom and its one point remain -----
     def draw_go(self, ctx, t):
         k = self.k
         zoom, focus = 1.9, (560, 760)
@@ -169,9 +190,24 @@ class Ep02Open(Chapter):
         def scr(x, y):
             return focus[0] + zoom * (x - focus[0]), focus[1] + zoom * (y - focus[1])
 
+        # the busy world dims as soon as the topic is named and is wiped once the explanation starts
+        veil = 0.86 * ease_out((t - k["first"]) / 0.6) + 0.14 * ease_io((t - k["dot"] + 0.8) / 0.8)
+        if veil > 0:
+            ctx.push_group()
+            self.draw_board(ctx)
+            ctx.pop_group_to_source()
+            ctx.paint_with_alpha(veil)
+            bx, by = scr(*MUSHROOM_BASE)
+            g = ease_out((t - k["first"]) / 0.6)
+            stroke(ctx, [(bx - 330 + 33 * j, by + 4 + 3 * math.sin(j * 1.7)) for j in range(21)], g, INK, 5,
+                   alpha=0.55 * veil)
+            self.world.draw_mushroom(ctx, t, zoom=zoom, focus=focus)
         if t >= k["first"]:
             pill(ctx, 1110, 150, "第一站", ORANGE, pop(t - k["first"]), size=48)
-            draw_text(ctx, "蘑菇 · 外力", "hand", 104, BLUE, 1110, 270, scale=pop(t - k["first"] - 0.3), stroke=8)
+        if t >= k["cat"]:
+            draw_text(ctx, "外力驱动", "hand", 112, BLUE, 1110, 275, scale=pop(t - k["cat"]), stroke=8)
+        if t >= k["mush"]:
+            draw_text(ctx, "代表：蘑菇", "hand", 46, GREY, 1110, 385, alpha=ease_out((t - k["mush"]) / 0.4), stroke=5)
         wind_a = ease_out((t - k["wind"]) / 0.4) * (1 - ease_out((t - k["poke"] + 0.3) / 0.4))
         if wind_a > 0:
             for i in range(5):
@@ -215,8 +251,9 @@ class Ep02Open(Chapter):
                 arrow(ctx, px + 40, py, px + 250, py, push, (255, 255, 255), 14, seed=3, head=30)
                 arrow(ctx, px + 40, py, px + 250, py, push, RED, 7, seed=3, head=30)
                 draw_text(ctx, "外力", "hand", 52, RED, px + 150, py - 55, alpha=push, stroke=6)
-            draw_text(ctx, "= 一个被外力推着走的点", "hand", 46, INK, 1110, 392,
+            draw_text(ctx, "= 一个被外力推着走的点", "hand", 58, INK, 1110, 490,
                       reveal=ease_out((t - k["dot"] - 0.3) / 1.0), stroke=5)
+            stroke(ctx, line_pts(790, 535, 1430, 535, 12), ease_out((t - k["dot"] - 1.0) / 0.6), ORANGE, 6)
 
 
 if __name__ == "__main__":
