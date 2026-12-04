@@ -29,6 +29,11 @@
 | **M4 · 全片渲染** | 产出完整初版 | 全片 1080p30 视频 + SRT | 通看一遍，记录逐帧修改清单 |
 | **M5 · 精修定稿** | 按反馈微调 | 终版视频 + SRT + Git Tag | 验收定稿并打版本 tag（如 `v1.0-final`） |
 
+## 已锁定的风格参数
+
+- **配音**：`miyang/miyang-tts-v2`，音色「开朗姐姐」`zh_female_kailangjiejie_uranus_bigtts`，**语速 `speed=1.1`**。配置在 `pipeline/tts/voice.json`，`synth_lines.py` 默认读取它。
+- **讲解员**：Q 版初音，固定在右下角正面讲解，按配音音量对口型并随机眨眼；主画面缩到 80% 留出位置。素材和面部坐标见 `pilot/prep_presenter.py`。
+
 ## Git 协作习惯
 
 - **只追踪源文件**：文案、PRD、规则、场景代码、管线脚本和少量参考图进 git；`build/`、`*.mp4`、`*.wav`、`.venv/` 和任何密钥一律放进 `.gitignore`。

@@ -1,6 +1,7 @@
-"""Synthesize each line in a lines.json with miyang-tts-v1-pro and write a timeline.
+"""Synthesize each line in a lines.json and write a timeline.
 
-Usage: python3.11 pipeline/tts/synth_lines.py pilot/lines.json build/pilot/audio --voice coral
+Model, voice and speed default to pipeline/tts/voice.json.
+Usage: python3.11 pipeline/tts/synth_lines.py pilot/lines.json build/pilot/audio
 """
 
 import argparse
@@ -65,9 +66,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("lines")
     ap.add_argument("outdir")
-    ap.add_argument("--voice", default="coral")
-    ap.add_argument("--model", default="miyang-tts-v1-pro")
-    ap.add_argument("--speed", type=float)
+    preset = json.loads((Path(__file__).with_name("voice.json")).read_text(encoding="utf-8"))
+    ap.add_argument("--voice", default=preset["voice"])
+    ap.add_argument("--model", default=preset["model"])
+    ap.add_argument("--speed", type=float, default=preset["speed"])
     ap.add_argument("--instructions")
     args = ap.parse_args()
     load_env()
