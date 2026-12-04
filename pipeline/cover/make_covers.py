@@ -222,8 +222,8 @@ def timeline_card(canvas):
     paste(canvas, stamp, x + 560, y + 150, angle=9, anchor="mm")
 
 
-def branch_chips(canvas):
-    """Episode 2: the five categories, each with the creature that stands for it."""
+def branch_chips(canvas, current):
+    """Episodes 2-6: the five categories with their example creatures; this episode's one is lit, the rest sit back."""
     items = [("外力驱动", BLUE, [("mushroom", 86, 0, 0)]),
              ("节奏与约束", GREEN, [("cat_seg", 44, -46, 8), ("cat_seg", 44, -18, -2), ("cat_seg", 44, 10, 8),
                                ("cat_head", 50, 42, -4)]),
@@ -233,15 +233,25 @@ def branch_chips(canvas):
     cw, ch, gap, x0, y0 = 172, 232, 14, 84, 780
     for i, (label, col, sprites) in enumerate(items):
         x = x0 + i * (cw + gap)
-        y = y0 - (i % 2) * 0  # one level row keeps the five as equals
+        on = i == current
+        y = y0 - (8 if on else 0)
+        if on:
+            glow = rounded((cw + 30, ch + 30), 36, (255, 214, 90, 255))
+            paste(canvas, shadow_of(glow, 12, 0.3), x - 15 + 4, y - 15 + 10)
+            paste(canvas, glow, x - 15, y - 15)
         card = rounded((cw, ch), 24, (255, 255, 255, 255), outline=col + (255,), width=6)
         for name, hgt, dx, dy in sprites:
             sp = sprite(name, hgt)
             card.alpha_composite(sp, (px(cw / 2 + dx) - sp.width // 2, px(98 + dy) - sp.height // 2))
         txt, pad = text_layer(label, YUANTI, 30, col)
         card.alpha_composite(txt, (card.width // 2 - txt.width // 2, px(176) - pad))
-        paste(canvas, shadow_of(card, 10, 0.26), x + 5, y + 10)
+        if not on:
+            card.putalpha(card.split()[3].point(lambda v: int(v * 0.5)))
+        else:
+            paste(canvas, shadow_of(card, 10, 0.26), x + 5, y + 10)
         paste(canvas, card, x, y)
+        if not on:
+            continue
         num, pad = text_layer(str(i + 1), YUANTI, 34, (255, 255, 255))
         dot = Image.new("RGBA", (px(56), px(56)), (0, 0, 0, 0))
         ImageDraw.Draw(dot).ellipse((0, 0, dot.width - 1, dot.height - 1), fill=col + (255,),
@@ -253,8 +263,8 @@ def branch_chips(canvas):
 EPISODES = {
     1: dict(badge="合集 · 第 1 集", badge_col=ORANGE, topic="它到底是什么？", hook="不存姿势，只存规则，每一帧现场算",
             pose="surprised", extra=timeline_card),
-    2: dict(badge="合集 · 第 2 集", badge_col=GREEN, topic="拆开五大分支", hook="规则到底怎么写？从一朵蘑菇讲起",
-            pose="point", extra=branch_chips),
+    2: dict(badge="合集 · 第 2 集", badge_col=GREEN, topic="第一类：外力驱动", hook="弹簧、阻尼、噪声，以一朵蘑菇为例",
+            pose="point", extra=lambda canvas: branch_chips(canvas, 0)),
 }
 
 

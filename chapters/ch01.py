@@ -1,5 +1,5 @@
 """Episode 1 (chapters 0 + 1): opening, CG coordinates, keyframe vs procedural, two-layer diagram, skinning,
-boundaries, then a three-point recap and the teaser for episode 2.
+a short note on Live2D, boundaries, then a three-point recap and the teaser for episode 2.
 
 Usage:
   .venv/bin/python chapters/ch01.py --stills 5,40,80
@@ -13,16 +13,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.render.engine import (
-    BLUE, GREEN, GREY, INK, ORANGE, PURPLE, RED, Chapter, arrow, card, clamp01, draw_image, draw_mesh, draw_text,
+    BLUE, FPS, GREEN, GREY, INK, ORANGE, PURPLE, RED, Chapter, arrow, card, clamp01, draw_image, draw_mesh, draw_text,
     ease_io, ease_out, ellipse_pts, fill_round_rect, grid_mesh, illustration, jitter, line_pts, pill, pop, pop_soft,
     rect_pts, rgb, rich, run, sprite, stroke, text_size,
 )
+from pipeline.render.series import end_card
 from pipeline.render.world import MUSHROOM_BASE, WORLD_CAM, World, draw_cursor
 
 
 class Ch01(Chapter):
     SCENES = {"world": "draw_world", "cg": "draw_cg", "kf": "draw_kf", "poke": "draw_poke",
-              "layers": "draw_layers", "skin": "draw_skin", "bound": "draw_bound", "recap": "draw_recap",
+              "layers": "draw_layers", "skin": "draw_skin", "l2d": "draw_l2d", "bound": "draw_bound",
+              "recap": "draw_recap",
               "next": "draw_next"}
     SCENE_CAM = {"world": WORLD_CAM, "next": WORLD_CAM}
     TAIL = 4.2
@@ -58,6 +60,11 @@ class Ch01(Chapter):
             "ex1": c("c1_skin", "脚贴合"), "ex2": c("c1_skin", "头转向目标"), "ex3": c("c1_skin", "尾巴随惯性"),
             "p34": c("c1_skin", "最后才蒙皮渲染"), "meme": c("c1_skin", "摇头表情包"), "live2d": c("c1_skin", "Live2D"),
             "sine": c("c1_skin", "正弦波"), "fishvine": c("c1_skin", "鱼群和藤蔓"),
+            "l_in": tl.start["c1_l2d"], "l_three": c("c1_l2d", "三种来源"), "l_big": c("c1_l2d", "表情和大动作"),
+            "l_src1": c("c1_l2d", "手调关键帧"), "l_src2": c("c1_l2d", "面部捕捉"), "l_hair": c("c1_l2d", "头发甩动"),
+            "l_breath": c("c1_l2d", "呼吸"), "l_blink": c("c1_l2d", "眨眼"), "l_proc": c("c1_l2d", "程序化规则"),
+            "l_auto": c("c1_l2d", "自动补上"), "l_same": c("c1_l2d", "这和游戏角色"), "l_g1": c("c1_l2d", "关键帧打底"),
+            "l_g2": c("c1_l2d", "程序化修正"), "l_idea": c("c1_l2d", "同一个思路"),
             "bd_in": tl.start["c1_bound"], "bd1": c("c1_bound", "不等于物理模拟"), "bd1b": c("c1_bound", "三角函数"),
             "bd2": c("c1_bound", "不等于 AI 动画"), "bd2a": c("c1_bound", "海量数据"), "bd2b": c("c1_bound", "工程师亲手"),
             "rc_in": tl.start["c1_recap"], "rc_three": c("c1_recap", "记住三件事"),
@@ -68,8 +75,8 @@ class Ch01(Chapter):
             "nx_five": c("c1_teaser", "五大分支"), "g1": c("c1_teaser", "外力驱动"), "g2": c("c1_teaser", "节奏与约束"),
             "g3": c("c1_teaser", "目标驱动"), "g4": c("c1_teaser", "群体涌现"), "g5": c("c1_teaser", "结构生长"),
             "n1": c("c1_teaser", "蘑菇"), "n2": c("c1_teaser", "毛毛虫"), "n3": c("c1_teaser", "变色龙"),
-            "n4": c("c1_teaser", "鱼群"), "n5": c("c1_teaser", "藤蔓"),
-            "nx_easy": c("c1_teaser", "从最简单的那一类"), "bye": c("c1_teaser", "我们下期见"),
+            "n4": c("c1_teaser", "鱼群"), "n5": c("c1_teaser", "藤蔓"), "nx_ex": c("c1_teaser", "一个例子"),
+            "nx_easy": c("c1_teaser", "先从最简单的"), "bye": c("c1_teaser", "我们下期见"),
         }
         self.world = World(tl.total, tongue_times=[k["tongue"], k["n3"] + 0.1],
                            pokes=[(k["poke1"] + 0.05, 5.0), (k["poke2"] + 0.05, -14.0), (k["n1"], 6.0)])
@@ -79,20 +86,26 @@ class Ch01(Chapter):
         w, h = self.tex["arm"].get_width(), self.tex["arm"].get_height()
         self.arm_mesh = ([(w * i / 20, h * v) for v in self.ARM_ROWS for i in range(21)], grid_mesh(20, 4, w, h)[1])
         self.meme_mesh = grid_mesh(*self.MEME_GRID, self.tex["meme"].get_width(), self.tex["meme"].get_height())
+        # the same character cut into four registered layers (pipeline/images/prep_l2d.py) for the Live2D page
+        self.l2d = {n: illustration("l2d_" + n) for n in self.L2D_ORDER}
+        self.l2d_mesh = grid_mesh(*self.L2D_GRID, *self.L2D_CANVAS)
+        self.l2d_t0 = k["l_in"] + 0.9  # the hand-keyed head motion plays from the start; details join in later
+        self.l2d_ax, self.l2d_hair = self._l2d_sim(self.l2d_t0, k["bd_in"] - self.l2d_t0 + 2)
         ev = self.events
         for key in ["panel", "zero", "card1", "card3", "card2", "kf0", "kf30", "state", "rule", "draw",
                     "d1", "d2", "d3", "p1", "p2", "ex1", "ex2", "ex3", "bd1", "bd2", "r1", "r2", "r3",
-                    "n1", "n2", "n3", "n4", "n5"]:
+                    "n1", "n2", "n3", "n4", "n5", "l_src1", "l_src2", "l_proc"]:
             ev.append((k[key], "pop", 0.4))
-        for key in ["g1", "g2", "g3", "g4", "g5"]:
+        for key in ["g1", "g2", "g3", "g4", "g5", "l_hair", "l_breath", "l_blink"]:
             ev.append((k[key], "tick", 0.3))
         for key in ["cg_title", "branch", "interp", "bezier", "next", "la_two", "deform", "bones", "weights",
-                    "blend", "rc_three"]:
+                    "blend", "rc_three", "l_three"]:
             ev.append((k[key], "pen", 0.3))
         ev += [(k["tongue"], "slurp", 0.5), (k["sweep"], "tick", 0.35), (k["title"], "ding", 0.45),
                (k["frozen"], "tick", 0.4), (k["stair"], "boing", 0.3), (k["poke1"] + 0.05, "boing", 0.35),
                (k["poke2"] + 0.05, "boing", 0.6), (k["poke2"] + 0.05, "boom", 0.25),
                (k["r1b"], "tick", 0.3), (k["r2b"], "tick", 0.3), (k["r3b"] + 1.2, "ding", 0.3),
+               (k["l_same"], "whoosh_s", 0.35), (k["l_idea"], "ding", 0.4),
                (k["n3"] + 0.1, "slurp", 0.4), (k["nx_five"], "ding", 0.4), (k["bye"], "whoosh_s", 0.45),
                (k["bye"] + 0.25, "ding", 0.5)]
         self._camera_moves()
@@ -128,10 +141,13 @@ class Ch01(Chapter):
             (k["deform_q"], "front"),
             (sw[4], "front"), (k["bones"], "look"), (k["skin"], "point"), (k["pipe"], "front"), (k["p2"], "point"),
             (k["p34"], "front"), (k["meme"], "happy"), (k["live2d"], "look"), (k["fishvine"], "point"),
-            (sw[5], "front"), (k["bd1"], "point"), (k["bd2"], "point"), (k["bd2b"], "front"),
-            (sw[6], "front"), (k["r1"], "point"), (k["r1b"], "look"), (k["r2"], "point"), (k["r2b"], "front"),
+            (sw[5], "front"), (k["l_three"], "point"), (k["l_hair"], "look"), (k["l_same"], "front"),
+            (k["l_idea"], "happy"),
+            (sw[6], "front"), (k["bd1"], "point"), (k["bd2"], "point"), (k["bd2b"], "front"),
+            (sw[7], "front"), (k["r1"], "point"), (k["r1b"], "look"), (k["r2"], "point"), (k["r2b"], "front"),
             (k["r3"], "point"), (k["r3b"], "happy"),
-            (sw[7], "think"), (k["nx_back"], "look"), (k["g1"], "front"), (k["n1"], "point"), (k["nx_easy"], "front"),
+            (sw[8], "think"), (k["nx_back"], "look"), (k["g1"], "front"), (k["n1"], "point"), (k["nx_ex"], "front"),
+            (k["nx_easy"], "point"),
             (k["bye"], "happy"),
         ]
 
@@ -618,6 +634,136 @@ class Ch01(Chapter):
             for i in range(nx + 1):
                 stroke(ctx, [dst[j * (nx + 1) + i] for j in range(ny + 1)], mesh, PURPLE, 1.6, alpha=0.55)
 
+    # ----- 1.4 Live2D in one breath: three sources mixed, the same idea as "keyframes first, procedural on top" -----
+    L2D_CANVAS = (600, 720)                  # every layer is drawn on this canvas, so they stack by themselves
+    L2D_GRID = (8, 10)
+    L2D_ORDER = ("back", "body", "head", "front")
+    NECK = (300, 470)
+    L2D_POSES = (0.0, -1.0, 0.7, -0.5, 1.0)  # head angles the hand-keyed "big motion" steps through
+
+    def _l2d_sim(self, t0, total):
+        """Per-frame demo parameters from t0 on: a head angle that moves pose to pose like keyframes, and how far
+        a spring chasing that angle trails behind it, which is what swings the hair."""
+        n = int(total * FPS) + 2
+        w, zeta, sub = 2 * math.pi * 1.3, 0.22, 8
+        dt = 1 / FPS / sub
+        poses = self.L2D_POSES
+        chase = vel = 0.0
+        axs, hairs = [], []
+        for i in range(n):
+            for j in range(sub):
+                tau = (i * sub + j) * dt
+                step = int(tau / 1.3)
+                p0, p1 = poses[step % len(poses)], poses[(step + 1) % len(poses)]
+                ax = p0 + (p1 - p0) * ease_io((tau - step * 1.3) / 0.55)
+                vel += (w * w * (ax - chase) - 2 * zeta * w * vel) * dt
+                chase += vel * dt
+            axs.append(ax)
+            hairs.append(max(-1.3, min(1.3, 1.6 * (chase - ax))))
+        return axs, hairs
+
+    def _l2d_pts(self, name, ax=0.0, breath=0.0, hair=0.0):
+        """Mesh points of one layer on the canvas for the given parameters.
+
+        ax: head angle, -1..1 (parts nearer the viewer shift further than far ones); breath, hair: about -1..1.
+        """
+        out = []
+        for u, v in self.l2d_mesh[0]:
+            x, y = u, v
+            if name == "body":
+                x = 300 + (x - 300) * (1 + 0.012 * breath)
+                y = 720 - (720 - y) * (1 + 0.03 * breath)
+            else:
+                near = math.cos(math.pi / 2 * max(-1.0, min(1.0, (u - 300) / 210))) ** 2
+                if name == "head":
+                    x += ax * (6 + 30 * near)
+                elif name == "front":
+                    x += ax * (14 + 34 * near) + hair * 26 * clamp01((v - 150) / 230) ** 2
+                else:
+                    x += -ax * 14 * (1 - v / 720) + hair * 44 * clamp01((v - 200) / 500) ** 2
+                y -= 6 * breath
+            out.append((x, y))
+        return out
+
+    def _l2d_draw(self, ctx, cx, cy, sc, ax=0.0, breath=0.0, hair=0.0, alpha=1.0, wire=0.0):
+        """The layered character, centred on (cx, cy) at scale sc, deformed by its parameters."""
+        if alpha <= 0:
+            return
+        src, tris = self.l2d_mesh
+        nx, ny = self.L2D_GRID
+        ctx.push_group()
+        for name in self.L2D_ORDER:
+            dst = [(cx + (x - 300) * sc, cy + (y - 360) * sc) for x, y in self._l2d_pts(name, ax, breath, hair)]
+            draw_mesh(ctx, self.l2d[name], src, dst, tris)
+            if wire > 0 and name == "front":
+                for j in range(ny + 1):
+                    stroke(ctx, dst[j * (nx + 1):(j + 1) * (nx + 1)], 1, PURPLE, 1.4, alpha=0.4 * wire)
+                for i in range(nx + 1):
+                    stroke(ctx, [dst[j * (nx + 1) + i] for j in range(ny + 1)], 1, PURPLE, 1.4, alpha=0.4 * wire)
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(alpha)
+
+    def draw_l2d(self, ctx, t):
+        k = self.k
+        self.draw_board(ctx)
+        title = "Live2D 角色：三种来源混在一起"
+        draw_text(ctx, title, "hand", 60, INK, 90, 82, anchor="lm", reveal=ease_out((t - k["l_in"] - 0.2) / 0.9))
+        tw = text_size(title, "hand", 60)[0]
+        stroke(ctx, jitter(line_pts(90 + tw - 400, 126, 90 + tw - 14, 126), 5), ease_out((t - k["l_three"]) / 0.6), ORANGE, 6)
+
+        # right: the character itself, i.e. the deformation layer; its parameters come from the sources on the left
+        i = max(0, min(int((t - self.l2d_t0) * FPS), len(self.l2d_ax) - 1))
+        ax = self.l2d_ax[i] if t >= self.l2d_t0 else 0.0
+        hair = self.l2d_hair[i] * ease_out((t - k["l_hair"]) / 0.5) if t >= k["l_hair"] else 0.0
+        tb = t - k["l_breath"]
+        breath = math.sin(tb * 2.4) * ease_out(tb / 0.5) if tb > 0 else 0.0
+        a = ease_out((t - k["l_in"] - 0.3) / 0.5)
+        pill(ctx, 1260, 168, "变形层：Live2D", PURPLE, pop(t - k["l_in"] - 0.3), size=40)
+        card(ctx, 1010, 215, 500, 480, PURPLE, (250, 246, 254), min(1.0, a * 1.2), seed=31)
+        self._l2d_draw(ctx, 1260, 458, 0.58, ax=ax, breath=breath, hair=hair, alpha=a, wire=1.0)
+
+        # left: the driver layer; two hand-made sources for the big motion, procedural rules for the details
+        pill(ctx, 350, 168, "驱动层：三种来源", BLUE, pop(t - k["l_three"]), size=40)
+        for key, y, txt in [("l_src1", 215, "手调关键帧"), ("l_src2", 325, "面部捕捉")]:
+            s = pop(t - k[key])
+            card(ctx, 90, y, 520, 92, BLUE, (255, 255, 255), s, seed=y % 37)
+            draw_text(ctx, txt, "hand", 44, BLUE, 350, y + 46, scale=s)
+            arrow(ctx, 622, y + 46, 998, 400 + (y - 270) * 0.3, ease_out((t - k[key] - 0.3) / 0.5), BLUE, 5, seed=y % 29,
+                  head=18)
+        if t >= k["l_big"]:
+            draw_text(ctx, "表情 · 大动作", "hand", 38, BLUE, 810, 262, alpha=ease_out((t - k["l_big"]) / 0.4))
+        y = 470
+        if t < k["l_proc"]:
+            g = ease_out((t - k["l_hair"] + 0.3) / 0.4)
+            if g > 0:
+                stroke(ctx, rect_pts(90, y, 520, 92, 18), g, ORANGE, 3, alpha=0.6, dash=[14, 12])
+        else:
+            s = pop(t - k["l_proc"])
+            glow = ease_out((t - k["l_auto"]) / 0.4) * (0.75 + 0.25 * math.sin((t - k["l_auto"]) * 5))
+            if glow > 0:
+                fill_round_rect(ctx, 76, y - 14, 548, 120, 28, (255, 226, 110), 0.6 * glow)
+            card(ctx, 90, y, 520, 92, ORANGE, (255, 255, 255), s, seed=17)
+            draw_text(ctx, "程序化规则", "hand", 46, ORANGE, 350, y + 46, scale=s)
+            arrow(ctx, 622, y + 46, 998, 505, ease_out((t - k["l_proc"] - 0.3) / 0.5), ORANGE, 6, seed=19, head=18)
+        if t >= k["l_auto"]:
+            draw_text(ctx, "细节自动补上", "hand", 38, ORANGE, 810, 566, alpha=ease_out((t - k["l_auto"]) / 0.4))
+        names = [("l_hair", "头发甩动"), ("l_breath", "呼吸"), ("l_blink", "眨眼")]
+        widths = [text_size(n, "hand", 38)[0] + 16 for _, n in names]
+        x = 350 - (sum(widths) + 20 * 2) / 2
+        for (key, n), w in zip(names, widths):
+            pill(ctx, x + w / 2, 612, n, ORANGE, pop(t - k[key]), size=38)
+            x += w + 20
+
+        # bottom: the link back to the main line
+        if t >= k["l_same"]:
+            s = pop_soft(t - k["l_same"])
+            card(ctx, 90, 745, 1420, 140, GREEN, (238, 248, 240), s, seed=43)
+            a = ease_out((t - k["l_same"] - 0.2) / 0.4)
+            draw_text(ctx, "游戏角色：", "hand", 48, INK, 130, 815, anchor="lm", alpha=a)
+            draw_text(ctx, "关键帧打底", "hand", 48, BLUE, 375, 815, anchor="lm", alpha=ease_out((t - k["l_g1"]) / 0.4))
+            draw_text(ctx, "+ 程序化修正", "hand", 48, ORANGE, 640, 815, anchor="lm", alpha=ease_out((t - k["l_g2"]) / 0.4))
+            draw_text(ctx, "= 同一个思路", "hand", 60, GREEN, 1230, 813, scale=pop(t - k["l_idea"]), rot=-0.02)
+
     # ----- 1.3 boundaries -----
     def draw_bound(self, ctx, t):
         k = self.k
@@ -703,27 +849,13 @@ class Ch01(Chapter):
             if t >= k[nkey]:
                 pill(ctx, sx, sy, who, col, pop(t - k[nkey]), size=42)
             x += w + 24
+        ex = ease_out((t - k["nx_ex"]) / 0.5) * (1 - ease_out((t - k["nx_easy"] + 0.3) / 0.4))
+        if ex > 0:
+            draw_text(ctx, "角色 = 每一类里的一个例子", "hand", 46, INK, 800, 438, alpha=ex, stroke=5)
         if t >= k["nx_easy"]:
-            draw_text(ctx, "从最简单的一类开始，由浅入深", "hand", 42, INK, 850, 438,
-                      reveal=ease_out((t - k["nx_easy"]) / 0.9), stroke=5)
-        if t >= k["bye"]:
-            tb = t - k["bye"]
-            ctx.set_source_rgba(*rgb((252, 247, 232), 0.95 * ease_out(tb / 0.5)))
-            ctx.paint()
-            draw_text(ctx, "下期见！", "hand", 150, BLUE, 880, 300, scale=pop(tb - 0.15), stroke=8)
-            draw_text(ctx, "程序化动画 · 合集", "hand", 46, INK, 880, 450, alpha=ease_out((tb - 0.5) / 0.5))
-            s1, s2 = pop(tb - 0.8), pop(tb - 1.2)
-            card(ctx, 330, 540, 480, 170, GREEN, (229, 246, 235), s1, seed=4)
-            draw_text(ctx, "第 1 集", "hand", 34, GREEN, 570, 585, scale=s1)
-            draw_text(ctx, "它到底是什么", "hand", 46, INK, 570, 655, scale=s1)
-            if tb > 1.3:
-                stroke(ctx, [(735, 580), (750, 597), (780, 560)], ease_out((tb - 1.3) / 0.35), GREEN, 9)
-            arrow(ctx, 830, 625, 930, 625, ease_out((tb - 1.1) / 0.4), GREY, 6, seed=7, head=20)
-            if s2 > 0:
-                fill_round_rect(ctx, 936, 526, 508, 198, 26, (255, 226, 110), 0.55 * min(1.0, s2))
-            card(ctx, 950, 540, 480, 170, ORANGE, (255, 255, 255), s2, seed=9)
-            draw_text(ctx, "第 2 集 · 下期", "hand", 34, ORANGE, 1190, 585, scale=s2)
-            draw_text(ctx, "五大分支", "hand", 50, INK, 1190, 655, scale=s2)
+            rich(ctx, [("下一期：", "hand", 46, INK), ("① 外力驱动", "hand", 52, BLUE)], 800, 438,
+                 alpha=ease_out((t - k["nx_easy"]) / 0.5))
+        end_card(ctx, t - k["bye"], 1)
 
 
 if __name__ == "__main__":

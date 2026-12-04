@@ -940,6 +940,9 @@ class Chapter:
             cur = b
         return [(scenes[cur], 0.0, t)]
 
+    def draw_overlay(self, ctx, t):
+        """Screen-space extras drawn above the board and presenter (e.g. the category tag); nothing by default."""
+
     def draw_subtitle(self, ctx, t):
         cx, cy = self.FOCUS[0] + 10, 1000
         for a, b, txt in self.subs:
@@ -967,6 +970,7 @@ class Chapter:
             fn(ctx, t)
             ctx.restore()
         self.teacher.draw(ctx, t)
+        self.draw_overlay(ctx, t)
         self.draw_subtitle(ctx, t)
         veil = 0.0
         if self.FADE_IN and t < self.FADE_IN:

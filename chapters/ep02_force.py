@@ -1,13 +1,9 @@
-"""Episode 2, category 1 · external force: the mushroom as a damped spring.
+"""Episode 2, category 1 · external force, with the mushroom as its example (a damped spring).
 
 Spring and damping forces -> the two knobs (natural frequency, damping ratio) -> explicit vs semi-implicit Euler
--> Perlin noise as wind -> back in the world with sliders, then the hand-over to category 2.
+-> Perlin noise as wind -> back in the world with sliders -> three-point recap -> teaser for category 2 and end card.
 
-`ForcePart` is a mixin so the same scenes can later be chained into the full episode; `Ep02Force` renders it alone.
-
-Usage:
-  .venv/bin/python chapters/ep02_force.py --stills 5,40,80
-  .venv/bin/python chapters/ep02_force.py
+`ForcePart` is a mixin; `chapters/ep02.py` chains it after the opening into the full episode.
 """
 
 import math
@@ -19,10 +15,11 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.render.engine import (
-    BLUE, FPS, GREEN, GREY, INK, ORANGE, PURPLE, RED, Chapter, arrow, card, clamp01, draw_image, draw_text, ease_io,
+    BLUE, FPS, GREEN, GREY, INK, ORANGE, PURPLE, RED, arrow, card, clamp01, draw_image, draw_text, ease_io,
     ease_out, ellipse_pts, euler_explicit, euler_semi, fill_round_rect, jitter, line_pts, partial, pill, pop, rect_pts,
-    rgb, rich, run, sprite, stroke, text_size,
+    rgb, rich, sprite, stroke, text_size,
 )
+from pipeline.render.series import end_card, recap_card
 from pipeline.render.world import World, draw_cursor
 
 TAU = 2 * math.pi
@@ -76,7 +73,8 @@ def perlin(u):
 
 class ForcePart:
     FORCE_SCENES = {"f_spring": "draw_f_spring", "f_knobs": "draw_f_knobs", "f_euler": "draw_f_euler",
-                    "f_noise": "draw_f_noise", "f_tune": "draw_f_tune"}
+                    "f_noise": "draw_f_noise", "f_tune": "draw_f_tune", "f_recap": "draw_f_recap",
+                    "f_next": "draw_f_next"}
     MB, MS, MR, TH = (430, 800), 3.2, 215, 0.38  # big mushroom: base, scale, base-to-cap distance, radians per unit x
     SPRING_W = TAU * 0.55
 
@@ -115,9 +113,17 @@ class ForcePart:
             "seam": c("f4_noise", "两个接缝处"), "d1": c("f4_noise", "一阶导数"), "d2": c("f4_noise", "二阶导数"),
             "zero": c("f4_noise", "全都是零"), "smooth": c("f4_noise", "看不出任何折角"),
             "breath": c("f4_noise", "呼吸感"),
-            "tu_in": tl.start["f5_tune"], "slider": c("f5_tune", "拉一下滑杆"), "done": c("f5_tune", "单点外力就讲透了"),
-            "up": c("f5_tune", "难度升一档"), "beat": c("f5_tune", "自己有节拍"), "long": c("f5_tune", "一长串身体"),
-            "fail": c("f5_tune", "兜不住了"),
+            "tu_in": tl.start["f5_tune"], "slider": c("f5_tune", "拉一下"), "kw": c("f5_tune", "晃得快还是慢"),
+            "kz": c("f5_tune", "弹还是不弹"), "done": c("f5_tune", "手感就随你调了"),
+            "rc_in": tl.start["f6_recap"], "rc_three": c("f6_recap", "记住三件事"),
+            "r1": c("f6_recap", "第一，这一类"), "r1b": c("f6_recap", "只拧固有频率"),
+            "r2": c("f6_recap", "第二"), "r2b": c("f6_recap", "半隐式欧拉"),
+            "r3": c("f6_recap", "第三"), "r3b": c("f6_recap", "柏林噪声"),
+            "ex": c("f6_recap", "蘑菇只是一个例子"), "ex1": c("f6_recap", "头发"), "ex2": c("f6_recap", "裙摆"),
+            "ex3": c("f6_recap", "尾巴"), "same": c("f6_recap", "同一套规则"),
+            "nx_in": tl.start["f7_next"], "pre": c("f7_next", "有个前提"), "up": c("f7_next", "难度升一档"),
+            "cat2": c("f7_next", "节奏与约束"), "beat": c("f7_next", "自己有节拍"), "long": c("f7_next", "一长串身体"),
+            "fail": c("f7_next", "兜不住了"), "bye": c("f7_next", "我们下期见"),
         }
         self.spr = getattr(self, "spr", {})
         self.spr["mushroom"] = sprite("mushroom")
@@ -155,10 +161,10 @@ class ForcePart:
 
         # back in the world: the sliders change the mushroom's spring live while it keeps getting nudged
         def knob_w(t):
-            return 0.3 + 0.55 * ease_io((t - f["slider"]) / 1.2)
+            return 0.3 + 0.55 * ease_io((t - f["kw"]) / 1.2)
 
         def knob_z(t):
-            return 0.2 + 0.65 * ease_io((t - f["slider"] - 1.7) / 1.2)
+            return 0.2 + 0.65 * ease_io((t - f["kz"]) / 1.2)
 
         self.knob_w, self.knob_z = knob_w, knob_z
         pokes = [f["tu_in"] + 0.4 + 0.85 * j for j in range(12)]
@@ -168,7 +174,7 @@ class ForcePart:
 
         def tune_force(t):
             for j, tp in enumerate(pokes):
-                if 0 <= t - tp < 0.1 and tp < f["up"] + 0.5:
+                if 0 <= t - tp < 0.1 and tp < f["rc_in"]:
                     return (1 if j % 2 == 0 else -1) * 6.0 * tune_w(t)  # each nudge swings it about the same angle
             return 0.0
 
@@ -178,21 +184,24 @@ class ForcePart:
 
         ev = self.events
         for key in ["hooke", "damp", "newton", "w0", "zeta", "under", "crit", "overd", "eq", "slice", "ni", "head_l", "head_r",
-                    "need", "perlin", "beat", "long"]:
+                    "need", "perlin", "beat", "long", "r1", "r2", "r3", "ex1", "ex2", "ex3", "cat2"]:
             ev.append((f[key], "pop", 0.4))
-        for key in ["x", "kc", "code_l", "phase", "circle", "spiral_a", "swap_card", "grid", "fade", "d1", "d2"]:
+        for key in ["x", "kc", "code_l", "phase", "circle", "spiral_a", "swap_card", "grid", "fade", "d1", "d2", "rc_three",
+                    "pre"]:
             ev.append((f[key], "pen", 0.3))
         ev += [(f["gust"], "whoosh", 0.45), (f["coil"], "boing", 0.3), (f["osc"], "ding", 0.4),
                (f["change"], "tick", 0.35), (f["both"], "boing", 0.25), (f["two"], "ding", 0.4),
                (f["run"], "boing", 0.35), (f["fly"], "boom", 0.6), (f["spiral_b"], "boom", 0.4),
                (f["swap"], "whoosh_s", 0.4), (f["orbit"], "ding", 0.35), (f["core"], "ding", 0.4),
-               (f["twitch"], "boing", 0.25), (f["smooth"], "ding", 0.35), (f["slider"], "tick", 0.35),
-               (f["slider"] + 1.7, "tick", 0.35), (f["done"], "ding", 0.4), (f["up"], "whoosh_s", 0.4),
-               (f["up"] + 0.9, "pop", 0.45), (f["fail"], "boom", 0.3)]
+               (f["twitch"], "boing", 0.25), (f["smooth"], "ding", 0.35), (f["kw"], "tick", 0.35),
+               (f["kz"], "tick", 0.35), (f["done"], "ding", 0.4), (f["r1b"], "tick", 0.3), (f["r2b"], "tick", 0.3),
+               (f["r3b"], "tick", 0.3), (f["same"], "ding", 0.35), (f["up"], "whoosh_s", 0.4),
+               (f["fail"], "boom", 0.3), (f["bye"], "whoosh_s", 0.45), (f["bye"] + 0.25, "ding", 0.5)]
 
         # camera: push into the phase plot while the spiral is explained, pull back for the swap
         self.look(f["phase"] + 0.2, 20, 290, 900, 900, zmax=1.6)
         self.back(f["swap_card"] - 0.3)
+        self.look(f["rc_in"], 100, 20, 1540, 940, dur=3.0)
 
     def schedule_force(self):
         f = self.f
@@ -207,8 +216,11 @@ class ForcePart:
             (f["no_in"], "think"), (f["rand"], "look"), (f["twitch"], "surprised"), (f["need"], "front"),
             (f["perlin"], "point"), (f["fade"], "look"), (f["seam"], "point"), (f["zero"], "front"),
             (f["smooth"], "happy"),
-            (f["tu_in"], "look"), (f["slider"], "point"), (f["done"], "happy"), (f["up"], "think"),
-            (f["fail"], "surprised"),
+            (f["tu_in"], "look"), (f["slider"], "point"), (f["done"], "happy"),
+            (f["rc_in"], "front"), (f["r1"], "point"), (f["r1b"], "look"), (f["r2"], "point"), (f["r2b"], "front"),
+            (f["r3"], "point"), (f["r3b"], "look"), (f["ex"], "front"), (f["same"], "happy"),
+            (f["nx_in"], "think"), (f["up"], "look"), (f["cat2"], "point"), (f["fail"], "surprised"),
+            (f["bye"], "happy"),
         ]
 
     # ----- small shared pieces -----
@@ -273,8 +285,8 @@ class ForcePart:
         self.draw_board(ctx)
         bx, by = self.MB
         th, cx, cy, vx = self._cap(t)
-        pill(ctx, 215, 95, "① 外力驱动", BLUE, pop(t - f["sp_in"] - 0.2), size=44)
-        draw_text(ctx, "单点受力：一朵蘑菇", "hand", 46, INK, 370, 97, anchor="lm",
+        pill(ctx, 250, 88, "① 外力驱动", BLUE, pop(t - f["sp_in"] - 0.2), size=62)
+        draw_text(ctx, "例子：一朵蘑菇", "hand", 62, INK, 450, 90, anchor="lm",
                   reveal=ease_out((t - f["sp_in"] - 0.6) / 0.8))
         stroke(ctx, jitter(line_pts(130, by + 6, 790, by + 6), 4), ease_out((t - f["sp_in"]) / 0.6), INK, 5)
 
@@ -735,44 +747,109 @@ class ForcePart:
             if t >= f["breath"] - 0.6:
                 draw_text(ctx, "自然起伏的风", "hand", 42, GREEN, 1325, 560, reveal=ease_out((t - f["breath"] + 0.6) / 0.8))
 
-    # ----- back in the world: drag the two sliders, then hand over to category 2 -----
+    # ----- back in the world: drag the two sliders -----
+    TUNE_VIEW = (1.6, (560, 800))  # world zoom and focus that centre the mushroom
+
     def draw_f_tune(self, ctx, t):
         f = self.f
+        zoom, focus = self.TUNE_VIEW
+        self.f_world.draw(ctx, t, zoom=zoom, focus=focus)
+        panel = ease_out((t - f["tu_in"] - 0.3) / 0.5)
+        if panel <= 0:
+            return
+        ctx.push_group()
+        self.draw_board(ctx)
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(0.55 * panel)
+        self.f_world.draw_mushroom(ctx, t, zoom=zoom, focus=focus)
+        ctx.push_group()
+        card(ctx, 880, 190, 660, 290, INK, (255, 255, 255), 1.0, seed=21)
+        draw_text(ctx, "调手感，只拧这两个数", "hand", 40, GREY, 915, 240, anchor="lm")
+        draw_text(ctx, "ω₀", "mono", 44, BLUE, 950, 325)
+        kw = self._slider(ctx, 1030, 1480, 325, self.knob_w(t), BLUE)
+        draw_text(ctx, "ζ", "mono", 44, ORANGE, 950, 410)
+        kz = self._slider(ctx, 1030, 1480, 410, self.knob_z(t), ORANGE)
+        for key, txt, y, col in [("kw", "晃得快还是慢", 325, BLUE), ("kz", "弹还是不弹", 410, ORANGE)]:
+            if t >= f[key]:
+                draw_text(ctx, txt, "hand", 30, col, 1480, y - 38, anchor="rm", alpha=ease_out((t - f[key]) / 0.4))
+        if t >= f["slider"]:
+            if t < f["kz"] - 0.4:
+                cur, press = (kw, 330), f["kw"] <= t < f["kw"] + 1.3
+            elif t < f["kz"]:
+                m = ease_io((t - f["kz"] + 0.4) / 0.4)
+                cur, press = (kw + (kz - kw) * m, 330 + 85 * m), False
+            else:
+                cur, press = (kz, 415), t < f["kz"] + 1.3
+            draw_cursor(ctx, cur[0] + 2, cur[1], press=1.0 if press else 0.0, scale=1.8)
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(panel)
+        if t >= f["done"]:
+            draw_text(ctx, "手感随你调", "hand", 64, GREEN, 1210, 580, scale=pop(t - f["done"]), rot=-0.03, stroke=7)
+
+    # ----- recap: what this category boils down to, and that the mushroom was only the example -----
+    def draw_f_recap(self, ctx, t):
+        f = self.f
+        self.draw_board(ctx)
+        pill(ctx, 420, 84, "① 外力驱动", BLUE, pop(t - f["rc_in"] - 0.3), size=58)
+        draw_text(ctx, "记住三件事", "hand", 64, INK, 640, 86, anchor="lm", reveal=ease_out((t - f["rc_in"] - 0.6) / 0.8))
+        stroke(ctx, jitter(line_pts(640, 132, 960, 132), 21), ease_out((t - f["rc_three"]) / 0.6), ORANGE, 6)
+        rows = [("r1", "r1b", f["r2"] - 0.3, BLUE, (234, 241, 252)),
+                ("r2", "r2b", f["r3"] - 0.3, ORANGE, (253, 240, 228)),
+                ("r3", "r3b", f["ex"] - 0.3, GREEN, (229, 246, 235))]
+        for i, (key, key2, done, col, fill) in enumerate(rows):
+            y = 165 + i * 196
+            a = recap_card(ctx, t, i, f[key], done, col, fill, y, h=176)
+            if a <= 0:
+                continue
+            a2 = ease_out((t - f[key2]) / 0.5)
+            if i == 0:
+                draw_text(ctx, "规则 = 一根带阻尼的弹簧", "hand", 54, col, 345, y + 58, anchor="lm", alpha=a)
+                rich(ctx, [("调手感只拧两个数：", "hand", 36, INK), ("ω₀", "mono", 38, BLUE), (" 固有频率    ", "hand", 36, INK),
+                           ("ζ", "mono", 38, ORANGE), (" 阻尼比", "hand", 36, INK)], 345, y + 126, anchor="l", alpha=a2)
+            elif i == 1:
+                draw_text(ctx, "先更新速度，再更新位置", "hand", 54, col, 345, y + 58, anchor="lm", alpha=a)
+                rich(ctx, [("半隐式欧拉", "hand", 36, GREEN), ("    顺序反了 → 越算越炸", "hand", 36, INK)], 345, y + 126,
+                     anchor="l", alpha=a2)
+            else:
+                draw_text(ctx, "外力要「随机但连贯」", "hand", 54, col, 345, y + 58, anchor="lm", alpha=a)
+                draw_text(ctx, "用柏林噪声造出自然起伏的风", "hand", 36, INK, 345, y + 126, anchor="lm", alpha=a2)
+        if t >= f["ex"]:
+            te = t - f["ex"]
+            y = 840
+            self._mush(ctx, 245, y + 62, 1.5 * pop(te), rot=0.25 * math.sin(te * 4) * math.exp(-0.5 * te))
+            draw_text(ctx, "蘑菇只是例子", "hand", 50, ORANGE, 335, y, anchor="lm", reveal=ease_out(te / 0.6))
+            arrow(ctx, 660, y, 760, y, ease_out((t - f["ex1"] + 0.3) / 0.4), GREY, 6, seed=14, head=20)
+            for j, (key, txt) in enumerate([("ex1", "头发"), ("ex2", "裙摆"), ("ex3", "尾巴")]):
+                pill(ctx, 850 + j * 150, y, txt, BLUE, pop(t - f[key]), size=46)
+            if t >= f["same"]:
+                draw_text(ctx, "同一套规则", "hand", 54, GREEN, 1255, y, anchor="lm", scale=pop(t - f["same"]), rot=-0.03)
+
+    # ----- teaser: what this category cannot do, the next one, and the end card -----
+    def draw_f_next(self, ctx, t):
+        f = self.f
         e = ease_io((t - f["up"] + 0.2) / 1.4)
-        zoom = 1.6 + 1.0 * e
+        zoom = self.TUNE_VIEW[0] + 1.0 * e
         focus = (560 + 79 * e, 800 - 178 * e)
         self.f_world.draw(ctx, t, zoom=zoom, focus=focus)
-        panel = ease_out((t - f["tu_in"] - 0.3) / 0.5) * (1 - ease_out((t - f["up"] + 0.4) / 0.5))
-        if panel > 0:
+        pre = ease_out((t - f["nx_in"]) / 0.5) * (1 - ease_out((t - f["up"] + 0.4) / 0.5))
+        if pre > 0:
             ctx.push_group()
             self.draw_board(ctx)
             ctx.pop_group_to_source()
-            ctx.paint_with_alpha(0.55 * panel)
-            self.f_world.draw_mushroom(ctx, t, zoom=zoom, focus=focus)
+            ctx.paint_with_alpha(0.88 * pre)
+            self.f_world.draw_mushroom(ctx, t, zoom=zoom, focus=focus, alpha=pre)
             ctx.push_group()
-            pill(ctx, 1010, 120, "① 外力驱动", BLUE, 1.0, size=44)
-            if t >= f["done"]:
-                stroke(ctx, [(1170, 118), (1190, 140), (1232, 92)], ease_out((t - f["done"]) / 0.35), GREEN, 10)
-            card(ctx, 880, 190, 660, 290, INK, (255, 255, 255), 1.0, seed=21)
-            draw_text(ctx, "调手感，只拧这两个数", "hand", 36, GREY, 915, 238, anchor="lm")
-            draw_text(ctx, "ω₀", "mono", 44, BLUE, 950, 325)
-            kw = self._slider(ctx, 1030, 1480, 325, self.knob_w(t), BLUE)
-            draw_text(ctx, "ζ", "mono", 44, ORANGE, 950, 410)
-            kz = self._slider(ctx, 1030, 1480, 410, self.knob_z(t), ORANGE)
-            ts = t - f["slider"]
-            if ts < 1.35:
-                cur, press = (kw, 330), 0 <= ts
-            elif ts < 1.7:
-                m = ease_io((ts - 1.35) / 0.35)
-                cur, press = (kw + (kz - kw) * m, 330 + 85 * m), False
-            else:
-                cur, press = (kz, 415), ts < 3.0
-            draw_cursor(ctx, cur[0] + 2, cur[1], press=1.0 if press else 0.0, scale=1.8)
+            pill(ctx, 1040, 110, "① 外力驱动", BLUE, 1.0, size=56)
+            stroke(ctx, [(1250, 106), (1272, 130), (1318, 78)], 1, GREEN, 10)
+            if t >= f["pre"]:
+                draw_text(ctx, "前提：物体自己不出力", "hand", 60, INK, 1150, 330, reveal=ease_out((t - f["pre"]) / 0.8),
+                          stroke=6)
+                stroke(ctx, line_pts(860, 378, 1440, 378, 12), ease_out((t - f["pre"] - 0.7) / 0.6), ORANGE, 6)
             ctx.pop_group_to_source()
-            ctx.paint_with_alpha(panel)
+            ctx.paint_with_alpha(pre)
         spot = ease_out((t - f["up"] - 0.9) / 0.6)
         if spot > 0:
-            # clear the world away and keep only a window on the caterpillar, the next category's stand-in
+            # clear the world away and keep only a window on the caterpillar, the next category's example
             ctx.push_group()
             self.draw_board(ctx)
             ctx.pop_group_to_source()
@@ -788,7 +865,10 @@ class ForcePart:
             ctx.paint_with_alpha(spot)
             ctx.restore()
             stroke(ctx, jitter(rect_pts(sx, sy, sw, sh, 6), 17), spot, GREEN, 6)
-            pill(ctx, sx + sw / 2, 300, "② 节奏与约束", GREEN, pop(t - f["up"] - 0.9), size=58)
+            pill(ctx, sx + sw / 2, 210, "下期 · 第二类", ORANGE, pop(t - f["up"] - 0.9), size=44)
+            pill(ctx, sx + sw / 2, 300, "② 节奏与约束", GREEN, pop(t - max(f["cat2"], f["up"] + 0.9)), size=62)
+            draw_text(ctx, "例子：毛毛虫", "hand", 40, GREY, sx + sw + 40, sy + sh / 2, anchor="lm",
+                      alpha=ease_out((t - f["long"] - 0.8) / 0.4))
         if t >= f["beat"]:
             pill(ctx, 420, 770, "自己有节拍", GREEN, pop(t - f["beat"]), size=48)
         if t >= f["long"]:
@@ -796,18 +876,4 @@ class ForcePart:
         if t >= f["fail"] - 0.9:
             draw_text(ctx, "光靠弹簧，兜不住了", "hand", 62, RED, 640, 885, rot=-0.03, scale=pop(t - f["fail"] + 0.9),
                       stroke=7)
-
-
-class Ep02Force(ForcePart, Chapter):
-    SCENES = ForcePart.FORCE_SCENES
-    TAIL = 2.0
-
-    def setup(self):
-        self.setup_force()
-
-    def schedule(self):
-        return self.schedule_force()
-
-
-if __name__ == "__main__":
-    run(Ep02Force, "ep02_force")
+        end_card(ctx, t - f["bye"], 2, cx=820)

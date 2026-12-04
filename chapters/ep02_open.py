@@ -1,8 +1,7 @@
-"""Episode 2 opening: back in the pixel world, a recap of episode 1, the five-branch map, then on to the mushroom.
+"""Episode 2 opening: back in the pixel world, a recap of episode 1, the five-branch map, then this episode's
+category (external force) with its definition, other things in the same category, and the mushroom as the example.
 
-Usage:
-  .venv/bin/python chapters/ep02_open.py --stills 5,30,55
-  .venv/bin/python chapters/ep02_open.py
+`OpenPart` is a mixin; `chapters/ep02.py` chains it with the category's own scenes into the full episode.
 """
 
 import math
@@ -12,44 +11,47 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline.render.engine import (
-    BLUE, GREEN, GREY, INK, ORANGE, PURPLE, RED, Chapter, arrow, card, clamp01, draw_image, draw_text, ease_io,
-    ease_out, fill_round_rect, line_pts, pill, pop, rect_pts, rgb, rich, run, sprite, stroke,
+    BLUE, GREEN, GREY, INK, ORANGE, PURPLE, RED, arrow, card, clamp01, draw_image, draw_text, ease_io,
+    ease_out, fill_round_rect, line_pts, pill, pop, pop_soft, rect_pts, rgb, rich, sprite, stroke, text_size,
 )
-from pipeline.render.world import MUSHROOM_BASE, WORLD_CAM, World, draw_cursor
+from pipeline.render.series import VINE_GREEN
+from pipeline.render.world import MUSHROOM_BASE, World, draw_cursor
 
-VINE_GREEN = (60, 140, 80)
 
-
-class Ep02Open(Chapter):
-    SCENES = {"world": "draw_world", "branches": "draw_branches", "go": "draw_go"}
-    SCENE_CAM = {"world": WORLD_CAM}
-    TAIL = 2.4
+class OpenPart:
+    OPEN_SCENES = {"world": "draw_world", "branches": "draw_branches", "go": "draw_go"}
     CARD = (100, 680, 290, 282)  # first category card: x, y, w, h; each next one steps 300 right and 135 up
 
-    def setup(self):
+    def setup_open(self):
         tl, c = self.tl, self.cue
         self.k = k = {
             "hello": tl.start["e2_open"], "last": c("e2_open", "上一期"), "zero": c("e2_open", "一个关键帧都没有"),
             "rule": c("e2_open", "不存姿势"), "live": c("e2_open", "每一帧的动作"),
-            "how": c("e2_open", "那规则到底该怎么写"), "open": c("e2_open", "这一期"),
+            "how": c("e2_open", "那规则到底该怎么写"), "open": c("e2_open", "从这一期开始"),
             "br_in": tl.start["e2_cats"], "five": c("e2_cats", "五大分支"),
             "b1": c("e2_cats", "第一类"), "d1": c("e2_cats", "物体自己不出力"), "r1": c("e2_cats", "代表是这朵蘑菇"),
             "b2": c("e2_cats", "第二类"), "d2": c("e2_cats", "身体按固定的节拍"), "r2": c("e2_cats", "代表是毛毛虫"),
             "b3": c("e2_cats", "第三类"), "d3": c("e2_cats", "先定好要够到哪儿"), "r3": c("e2_cats", "代表是变色龙"),
             "b4": c("e2_cats", "第四类"), "d4": c("e2_cats", "每个个体只盯着"), "r4": c("e2_cats", "代表是鱼群"),
             "b5": c("e2_cats", "第五类"), "d5": c("e2_cats", "连形状本身"), "r5": c("e2_cats", "代表是藤蔓"),
+            "example": c("e2_cats", "只是各自那一类里的一个例子"), "reuse": c("e2_cats", "换个对象照样能用"),
             "stairs": c("e2_cats", "从单个点受力出发"),
-            "go_in": tl.start["e2_first"], "first": c("e2_first", "第一站"), "cat": c("e2_first", "外力驱动"),
-            "mush": c("e2_first", "就拿这朵"), "wind": c("e2_first", "风一吹"), "poke": c("e2_first", "戳一下"),
+            "go_in": tl.start["e2_first"], "first": c("e2_first", "这一期讲第一类"), "cat": c("e2_first", "外力驱动"),
+            "def": c("e2_first", "自己不会出力"), "def2": c("e2_first", "外面推它的力"),
+            "def3": c("e2_first", "想回到原位"),
+            "s1": c("e2_first", "头发"), "s2": c("e2_first", "裙摆"), "s3": c("e2_first", "尾巴"),
+            "s4": c("e2_first", "果冻"), "s5": c("e2_first", "跟着角色走的镜头"), "same": c("e2_first", "都归这一类"),
+            "mush": c("e2_first", "最简单的一个例子"), "wind": c("e2_first", "风一吹"), "poke": c("e2_first", "戳一下"),
             "dot": c("e2_first", "其实只有一个"), "start": c("e2_first", "我们就从这里出发"),
         }
         self.world = World(tl.total, tongue_times=[k["hello"] + 3.2], pokes=[(k["poke"] + 0.05, -12.0)])
         self.spr = {n: sprite(n) for n in ["mushroom", "cat_head", "cat_seg", "chameleon", "fish_orange",
                                            "fish_blue", "twig", "bud"]}
         ev = self.events
-        for key in ["zero", "b1", "b2", "b3", "b4", "b5", "r1", "r2", "r3", "r4", "r5", "first", "mush"]:
+        for key in ["zero", "b1", "b2", "b3", "b4", "b5", "r1", "r2", "r3", "r4", "r5", "first", "mush", "example",
+                    "s1", "s2", "s3", "s4", "s5"]:
             ev.append((k[key], "pop", 0.4))
-        for key in ["rule", "five", "stairs", "dot", "d1", "d2", "d3", "d4", "d5"]:
+        for key in ["rule", "five", "stairs", "dot", "d1", "d2", "d3", "d4", "d5", "def"]:
             ev.append((k[key], "pen", 0.3))
         ev += [(k["hello"] + 3.2, "slurp", 0.4), (k["last"] + 0.8, "whoosh_s", 0.4), (k["how"], "boing", 0.3),
                (k["wind"], "whoosh", 0.4), (k["poke"] + 0.05, "boing", 0.55), (k["poke"] + 0.05, "boom", 0.2),
@@ -58,17 +60,17 @@ class Ep02Open(Chapter):
         for i, key in enumerate(["b1", "b2", "b3", "b4", "b5"]):
             cx, cy = self.CARD[0] + 300 * i + self.CARD[2] / 2 + 40, self.CARD[1] - 135 * i + self.CARD[3] / 2 - 15
             self.look(k[key] - 0.4, cx - 350, cy - 243, cx + 350, cy + 243, dur=1.2, zmax=1.9)
-        self.back(k["stairs"] - 0.3)
+        self.back(k["example"] - 0.5)
 
-    def schedule(self):
+    def schedule_open(self):
         k, sw = self.k, [s[0] for s in self.tl.switch]
         return [
             (k["hello"] + 0.9, "happy"), (k["last"], "look"), (k["zero"], "point"), (k["rule"], "front"),
             (k["how"], "think"), (k["open"], "happy"),
             (sw[0], "front"), (k["b1"], "point"), (k["b3"], "look"), (k["b4"], "point"), (k["r5"], "look"),
-            (k["stairs"], "happy"),
-            (sw[1], "look"), (k["cat"], "point"), (k["poke"] + 0.2, "surprised"), (k["dot"], "point"),
-            (k["start"], "happy"),
+            (k["example"], "front"), (k["stairs"], "happy"),
+            (sw[1], "look"), (k["cat"], "point"), (k["def"], "front"), (k["s1"], "look"), (k["mush"], "point"),
+            (k["poke"] + 0.2, "surprised"), (k["dot"], "point"), (k["start"], "happy"),
         ]
 
     # ----- cold open: series title, then last episode in one panel -----
@@ -107,7 +109,7 @@ class Ep02Open(Chapter):
             draw_text(ctx, "规则，到底怎么写？", "hand", 116, ORANGE, 880, 560, scale=pop(t - k["how"]), stroke=8,
                       rot=-0.03)
         if t >= k["open"]:
-            draw_text(ctx, "这一期：动手拆开五大分支", "hand", 56, INK, 880, 720,
+            draw_text(ctx, "接下来五期：一期拆开一类", "hand", 56, INK, 880, 720,
                       reveal=ease_out((t - k["open"]) / 0.9), stroke=5)
 
     # ----- the five-branch map: the category comes first, the creature only stands for it -----
@@ -122,6 +124,14 @@ class Ep02Open(Chapter):
             arrow(ctx, 80, 640, 1270, 100, p, RED, 7, seed=12, head=28)
             draw_text(ctx, "由浅入深", "hand", 56, RED, 610, 335, rot=-0.43,
                       alpha=ease_out((t - k["stairs"] - 0.8) / 0.5))
+        if t >= k["example"]:
+            # the creatures are stand-ins: the thing to take away from each episode is the category's rule
+            s = pop_soft(t - k["example"])
+            card(ctx, 850, 760, 720, 250, ORANGE, (255, 244, 214), s, seed=23)
+            rich(ctx, [("角色", "hand", 58, INK), (" = ", "hand", 58, GREY), ("一个例子", "hand", 58, ORANGE)], 1210, 835,
+                 scale=s)
+            draw_text(ctx, "类别是一套规则，换个对象照样能用", "hand", 38, INK, 1210, 935,
+                      reveal=ease_out((t - k["reuse"] + 0.6) / 0.9))
         items = [("① 外力驱动", "自己不出力", "被推了才会动", "蘑菇", BLUE),
                  ("② 节奏与约束", "按节拍自己发力", "各节互相拉住", "毛毛虫", GREEN),
                  ("③ 目标驱动", "先定好要够到哪", "再反推每个关节", "变色龙", ORANGE),
@@ -191,7 +201,7 @@ class Ep02Open(Chapter):
             return focus[0] + zoom * (x - focus[0]), focus[1] + zoom * (y - focus[1])
 
         # the busy world dims as soon as the topic is named and is wiped once the explanation starts
-        veil = 0.86 * ease_out((t - k["first"]) / 0.6) + 0.14 * ease_io((t - k["dot"] + 0.8) / 0.8)
+        veil = 0.86 * ease_out((t - k["first"]) / 0.6) + 0.14 * ease_io((t - k["def"] + 0.8) / 0.8)
         if veil > 0:
             ctx.push_group()
             self.draw_board(ctx)
@@ -203,19 +213,40 @@ class Ep02Open(Chapter):
                    alpha=0.55 * veil)
             self.world.draw_mushroom(ctx, t, zoom=zoom, focus=focus)
         if t >= k["first"]:
-            pill(ctx, 1110, 150, "第一站", ORANGE, pop(t - k["first"]), size=48)
+            pill(ctx, 1110, 100, "第一类", ORANGE, pop(t - k["first"]), size=48)
         if t >= k["cat"]:
-            draw_text(ctx, "外力驱动", "hand", 112, BLUE, 1110, 275, scale=pop(t - k["cat"]), stroke=8)
+            draw_text(ctx, "外力驱动", "hand", 112, BLUE, 1110, 210, scale=pop(t - k["cat"]), stroke=8)
+        if t >= k["def"]:
+            draw_text(ctx, "自己不出力", "hand", 52, INK, 1110, 312, reveal=ease_out((t - k["def"]) / 0.6), stroke=5)
+            left = [("动作 = ", "hand", 42, INK), ("外面推它的力", "hand", 42, RED)]
+            right = [(" + ", "hand", 42, INK), ("回到原位的劲", "hand", 42, BLUE)]
+            wl, wr = (sum(text_size(sg[0], sg[1], sg[2])[0] - 10 for sg in part) for part in (left, right))
+            rich(ctx, left, 1110 - (wl + wr) / 2, 380, anchor="l", alpha=ease_out((t - k["def2"]) / 0.4))
+            rich(ctx, right, 1110 - (wl + wr) / 2 + wl, 380, anchor="l", alpha=ease_out((t - k["def3"]) / 0.4))
+        if t >= k["s1"] - 0.4:
+            draw_text(ctx, "同一类的还有", "hand", 32, GREY, 1110, 448, alpha=ease_out((t - k["s1"] + 0.4) / 0.4), stroke=4)
+            names = ["头发", "裙摆", "尾巴", "果冻", "镜头跟随"]
+            widths = [text_size(n, "hand", 40)[0] + 16 for n in names]
+            x = 1110 - (sum(widths) + 20 * 4) / 2
+            for i, (n, w) in enumerate(zip(names, widths)):
+                pill(ctx, x + w / 2, 512, n, BLUE, pop(t - k["s" + str(i + 1)]), size=40)
+                x += w + 20
         if t >= k["mush"]:
-            draw_text(ctx, "代表：蘑菇", "hand", 46, GREY, 1110, 385, alpha=ease_out((t - k["mush"]) / 0.4), stroke=5)
+            tm = t - k["mush"]
+            draw_text(ctx, "今天的例子：蘑菇", "hand", 56, ORANGE, 1110, 610, scale=pop(tm), stroke=6)
+            arrow(ctx, 860, 640, 730, 720, ease_out((tm - 0.3) / 0.4), ORANGE, 6, seed=9, head=22)
         wind_a = ease_out((t - k["wind"]) / 0.4) * (1 - ease_out((t - k["poke"] + 0.3) / 0.4))
         if wind_a > 0:
+            ctx.save()
+            ctx.rectangle(-400, 0, 1180, 1200)
+            ctx.clip()
             for i in range(5):
                 x = ((t - k["wind"]) * 900 + i * 520) % 2400 - 300
                 y = 420 + i * 95 + 18 * math.sin(t * 2 + i)
                 pts = [(x + j * 22, y + 12 * math.sin(j * 0.55 + i)) for j in range(12)]
                 stroke(ctx, pts, 1, (255, 255, 255), 9, alpha=0.75 * wind_a)
                 stroke(ctx, pts, 1, (120, 170, 220), 4, alpha=0.8 * wind_a)
+            ctx.restore()
         cap_y = MUSHROOM_BASE[1] - 160
         tp = k["poke"]
         near, far = (MUSHROOM_BASE[0] + 130, cap_y), (MUSHROOM_BASE[0] + 330, cap_y + 40)
@@ -248,13 +279,9 @@ class Ep02Open(Chapter):
             ctx.fill()
             push = ease_out((t - k["dot"] - 0.5) / 0.5)
             if push > 0:
-                arrow(ctx, px + 40, py, px + 250, py, push, (255, 255, 255), 14, seed=3, head=30)
-                arrow(ctx, px + 40, py, px + 250, py, push, RED, 7, seed=3, head=30)
-                draw_text(ctx, "外力", "hand", 52, RED, px + 150, py - 55, alpha=push, stroke=6)
-            draw_text(ctx, "= 一个被外力推着走的点", "hand", 58, INK, 1110, 490,
+                arrow(ctx, px + 40, py, px + 210, py, push, (255, 255, 255), 14, seed=3, head=30)
+                arrow(ctx, px + 40, py, px + 210, py, push, RED, 7, seed=3, head=30)
+                draw_text(ctx, "外力", "hand", 52, RED, px + 130, py - 55, alpha=push, stroke=6)
+            draw_text(ctx, "= 一个被外力推着走的点", "hand", 56, INK, 1130, 730,
                       reveal=ease_out((t - k["dot"] - 0.3) / 1.0), stroke=5)
-            stroke(ctx, line_pts(790, 535, 1430, 535, 12), ease_out((t - k["dot"] - 1.0) / 0.6), ORANGE, 6)
-
-
-if __name__ == "__main__":
-    run(Ep02Open, "ep02_open")
+            stroke(ctx, line_pts(830, 774, 1430, 774, 12), ease_out((t - k["dot"] - 1.0) / 0.6), ORANGE, 6)
