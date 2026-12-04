@@ -57,7 +57,41 @@ def cut_grid(path: Path, cols: int, rows: int, tol: float) -> list[Image.Image]:
     return sprites
 
 
+def cut_cell_all(cell: Image.Image, tol: float = 18, hole_area: int = 2500) -> Image.Image:
+    """Keep every non-background blob in the cell, including detached props like ? marks."""
+    arr = np.asarray(cell.convert("RGB")).astype(np.float32)
+    bg_like = np.linalg.norm(arr - 255, axis=2) < tol
+    labels, n = ndimage.label(bg_like)
+    edge_ids = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    sizes = ndimage.sum(bg_like, labels, range(1, n + 1))
+    big = np.flatnonzero(sizes > hole_area) + 1
+    background = np.isin(labels, np.union1d(edge_ids[edge_ids > 0], big))
+    fg = ndimage.binary_opening(~background, iterations=1)
+    comp, m = ndimage.label(fg)
+    areas = ndimage.sum(fg, comp, range(1, m + 1))
+    fg = np.isin(comp, np.flatnonzero(areas > 40) + 1)
+    ys, xs = np.nonzero(fg)
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    alpha = Image.fromarray((fg * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.7))
+    out = cell.convert("RGBA")
+    out.putalpha(alpha)
+    return out.crop((x0, y0, x1, y1))
+
+
+def cut_miku() -> None:
+    sheet = Image.open(ROOT / "assets/teacher/miku_sheet.jpg").convert("RGB")
+    w, h = sheet.size
+    for i, name in enumerate(EXPRESSIONS):
+        r, c = divmod(i, 3)
+        cell = sheet.crop((c * w // 3, r * h // 2, (c + 1) * w // 3, (r + 1) * h // 2))
+        cut_cell_all(cell).save(OUT / f"miku_{name}.png")
+
+
 def main() -> None:
+    if "--miku" in __import__("sys").argv:
+        OUT.mkdir(parents=True, exist_ok=True)
+        cut_miku()
+        return
     OUT.mkdir(parents=True, exist_ok=True)
     pixel = cut(ROOT / "assets/teacher/pixel_sheet.jpg", tol=22, min_area=20000)
     paint = cut_grid(ROOT / "assets/teacher/paint_sheet.jpg", 3, 2, tol=14)

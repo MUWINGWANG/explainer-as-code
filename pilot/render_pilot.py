@@ -16,7 +16,7 @@ from pathlib import Path
 
 import cairo
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 W, H, FPS, SR = 1920, 1080, 30, 48000
@@ -351,8 +351,9 @@ def euler_semi(r0, dt, steps):
 # ---------- scenes ----------
 
 class Pilot:
-    def __init__(self, tl):
+    def __init__(self, tl, teacher=None):
         self.tl = tl
+        self.teacher_name = teacher
         bg = Image.open(ROOT / "assets/pilot/world_bg.jpg").convert("RGB").resize((W, H), Image.LANCZOS)
         self.world_bg = pil_to_surface(bg)
         mush = Image.open(ROOT / "assets/pilot/sprites/mushroom.png")
@@ -367,6 +368,9 @@ class Pilot:
         self.orbit = euler_semi(0.9, 0.12, 60)
         self.events = []
         self._build_cues()
+        self.teacher = Teacher(teacher, tl, self.c) if teacher else None
+        if self.teacher:
+            self.events += self.teacher.events()
 
     def _build_cues(self):
         tl = self.tl
@@ -896,9 +900,124 @@ class Pilot:
             ctx.clip()
             fn(ctx, t)
             ctx.restore()
+        if self.teacher:
+            self.teacher.draw(ctx, t)
         self.draw_subtitle(ctx, t)
         surf.flush()
         return surf
+
+
+# ---------- teacher ----------
+
+def sticker(img, outline=7, pad=24):
+    img = img.convert("RGBA")
+    w, h = img.size
+    canvas = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
+    a = Image.new("L", canvas.size, 0)
+    a.paste(img.getchannel("A"), (pad, pad))
+    grown = a.filter(ImageFilter.MaxFilter(2 * outline + 1)).filter(ImageFilter.GaussianBlur(1))
+    shadow = grown.filter(ImageFilter.GaussianBlur(8)).point(lambda v: v * 0.22)
+    sh = Image.new("RGBA", canvas.size, (30, 40, 60, 0))
+    sh.putalpha(shadow)
+    canvas = Image.alpha_composite(canvas, sh.transform(canvas.size, Image.AFFINE, (1, 0, -5, 0, 1, -8)))
+    white = Image.new("RGBA", canvas.size, (255, 255, 255, 0))
+    white.putalpha(grown)
+    canvas = Image.alpha_composite(canvas, white)
+    canvas.alpha_composite(img, (pad, pad))
+    arr = np.asarray(img.getchannel("A"))
+    xs = np.nonzero(arr[-8:].max(axis=0) > 128)[0]
+    body_x = (xs.min() + xs.max()) / 2 if len(xs) else w / 2
+    return canvas, ((pad + body_x) / canvas.width, (pad + h) / canvas.height), h
+
+
+class Teacher:
+    EXIT, ENTER = 0.28, 0.55
+
+    def __init__(self, name, tl, cues):
+        self.sprites = {}
+        for expr in ["explain", "shush", "surprised", "think", "wink", "point"]:
+            img = Image.open(ROOT / f"assets/pilot/sprites/{name}_{expr}.png")
+            for flip in (False, True):
+                src = img.transpose(Image.FLIP_LEFT_RIGHT) if flip else img
+                canvas, anchor, h = sticker(src)
+                self.sprites[(expr, flip)] = (pil_to_surface(canvas), anchor, h)
+        self.places = {
+            "world_bl": dict(x=250, y=H, rot=0.0, scale=1.3, left=True),
+            "cg_side": dict(x=W, y=470, rot=-math.pi / 2, scale=1.2, left=False, show=0.8),
+            "cg_br": dict(x=1770, y=H, rot=0.0, scale=1.15, left=False),
+            "eu_bl": dict(x=135, y=H, rot=0.0, scale=1.0, left=True),
+            "eu_right": dict(x=1380, y=H, rot=0.0, scale=1.45, left=False),
+        }
+        k = cues
+        sw = [s[0] for s in tl.switch]
+        self.poses = sorted([
+            (0.6, "world_bl", "explain", False), (k["sweep"], "world_bl", "shush", False),
+            (k["title"], "world_bl", "wink", True),
+            (sw[0], "cg_side", "explain", False), (k["cg_three"], "cg_br", "explain", False),
+            (k["card2"], "cg_br", "point", False), (k["branch"] + 1.3, "cg_br", "wink", True),
+            (sw[1], "eu_bl", "explain", False), (k["ni"], "eu_bl", "think", False),
+            (k["fly"], "eu_bl", "surprised", True), (k["phase"], "eu_right", "think", False),
+            (k["spiral_b"], "eu_right", "surprised", True), (k["swap_card"], "eu_bl", "point", False),
+            (k["head_l"], "eu_bl", "explain", False), (k["core"], "eu_bl", "wink", True),
+        ])
+        self.speaking = [(tl.start[ln["id"]], tl.end(ln["id"])) for ln in tl.lines]
+
+    def events(self):
+        ev = []
+        prev = None
+        for t, place, expr, hop in self.poses:
+            if prev is None or prev[1] != place:
+                ev.append((t + (self.EXIT if prev else 0), "swish", 0.35))
+            else:
+                ev.append((t, "pop", 0.25))
+            if hop:
+                ev.append((t + 0.05, "boing", 0.25))
+            prev = (t, place, expr, hop)
+        return ev
+
+    def draw(self, ctx, t):
+        idx = -1
+        for i, p in enumerate(self.poses):
+            if p[0] <= t:
+                idx = i
+        if idx < 0:
+            return
+        t0, place, expr, hop = self.poses[idx]
+        prev = self.poses[idx - 1] if idx > 0 else None
+        moved = prev is None or prev[1] != place
+        dt = t - t0
+        squash = 0.0
+        if moved and prev is not None and dt < self.EXIT:
+            place, expr = prev[1], prev[2]
+            e = 1 - ease_io(dt / self.EXIT) ** 1.5
+            dt_expr = 10.0
+        else:
+            te = dt - (self.EXIT if (moved and prev is not None) else 0.0)
+            e = pop(te) if moved else 1.0
+            dt_expr = te if moved else dt
+            if not moved:
+                squash = math.exp(-8 * dt) * math.sin(18 * dt) * 0.07
+        pl = self.places[place]
+        flip = pl["left"] and expr == "point"
+        surf, (ax, ay), h = self.sprites[(expr, flip)]
+        sc = pl["scale"]
+        show = pl.get("show", 1.0)
+        hide = (1 - e * show) * (h * sc + 40)
+        bob = 5 * math.sin(2 * math.pi * t / 2.4)
+        if any(a <= t < b for a, b in self.speaking):
+            bob += 4 * abs(math.sin(2 * math.pi * 2.6 * t))
+        jump = 0.0
+        if hop and 0 <= dt_expr < 0.55:
+            jump = 70 * math.sin(math.pi * dt_expr / 0.55)
+        sway = 0.025 * math.sin(2 * math.pi * t / 3.3)
+        ctx.save()
+        ctx.translate(pl["x"], pl["y"])
+        ctx.rotate(pl["rot"])
+        ctx.translate(0, hide - bob - jump)
+        ctx.rotate(sway)
+        ctx.scale(sc * (1 + squash), sc * (1 - squash))
+        draw_image(ctx, surf, 0, 0, anchor=(ax, ay))
+        ctx.restore()
 
 
 # ---------- audio ----------
@@ -908,8 +1027,8 @@ def sfx(name):
     def env(n, attack, decay):
         t = np.arange(n) / SR
         return np.minimum(1, t / max(attack, 1e-4)) * np.exp(-t * decay)
-    if name in ("whoosh", "whoosh_s"):
-        d = 0.75 if name == "whoosh" else 0.45
+    if name in ("whoosh", "whoosh_s", "swish"):
+        d = {"whoosh": 0.75, "whoosh_s": 0.45, "swish": 0.3}[name]
         n = int(d * SR)
         noise = rng.normal(0, 1, n)
         t = np.arange(n) / SR
@@ -1024,9 +1143,10 @@ def main():
     ap.add_argument("--audio", default="build/pilot/audio_kl")
     ap.add_argument("--out", default="build/pilot/pilot_noteacher.mp4")
     ap.add_argument("--stills")
+    ap.add_argument("--teacher", help="sprite prefix in assets/pilot/sprites, e.g. miku")
     args = ap.parse_args()
     tl = Timeline(ROOT / args.audio)
-    pilot = Pilot(tl)
+    pilot = Pilot(tl, args.teacher)
     out = ROOT / args.out
     out.parent.mkdir(parents=True, exist_ok=True)
     if args.stills:
