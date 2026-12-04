@@ -11,6 +11,7 @@ from .engine import FPS, H, ROOT, W, Noise1D, draw_image, ease_io, ease_out, pil
 MUSHROOM_BASE = (560, 885)
 MOUTH = (1150, 518)
 POND = (984, 822, 300, 78)
+WORLD_CAM = (0.93, -80.0, -60.0)  # camera for full-world scenes: vine clears the presenter, top of board at y≈65
 
 
 def sim_sway(total, pokes=()):

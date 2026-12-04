@@ -57,6 +57,13 @@ def pop(t, dur=0.6):
     return 1 - math.exp(-7 * t) * math.cos(14 * t)
 
 
+def pop_soft(t):
+    """Pop-in with a small overshoot, for large cards where the full spring would swallow their neighbours."""
+    if t <= 0:
+        return 0.0
+    return 1 - math.exp(-8 * t) * math.cos(9 * t)
+
+
 class Noise1D:
     def __init__(self, seed):
         self.g = np.random.default_rng(seed).uniform(-1, 1, 1024)
@@ -95,15 +102,19 @@ def font(key, size):
     return ImageFont.truetype(path, size, index=idx)
 
 
+TEXT_SS = 2.0  # text is rasterised larger than nominal so camera push-ins stay sharp
+
+
 @functools.lru_cache(maxsize=None)
 def text_surface(txt, key, size, color, stroke=0, stroke_color=(255, 255, 255)):
-    f = font(key, size)
+    f = font(key, round(size * TEXT_SS))
+    sw = round(stroke * TEXT_SS)
     asc, desc = f.getmetrics()
-    l, _, r, _ = f.getbbox(txt, stroke_width=stroke)
-    pad = 6 + stroke
+    l, _, r, _ = f.getbbox(txt, stroke_width=sw)
+    pad = round((6 + stroke) * TEXT_SS)
     img = Image.new("RGBA", (r - l + 2 * pad, asc + desc + 2 * pad), (0, 0, 0, 0))
     ImageDraw.Draw(img).text((pad - l, pad), txt, font=f, fill=color + (255,),
-                             stroke_width=stroke, stroke_fill=stroke_color + (255,))
+                             stroke_width=sw, stroke_fill=stroke_color + (255,))
     return pil_to_surface(img)
 
 
@@ -118,7 +129,7 @@ def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1
     ctx.save()
     ctx.translate(x, y)
     ctx.rotate(rot)
-    ctx.scale(scale, scale)
+    ctx.scale(scale / TEXT_SS, scale / TEXT_SS)
     ctx.translate(-ox, -oy)
     ctx.rectangle(0, 0, w * clamp01(reveal), h)
     ctx.clip()
@@ -129,10 +140,31 @@ def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1
 
 def text_size(txt, key, size):
     s = text_surface(txt, key, size, INK)
-    return s.get_width(), s.get_height()
+    return s.get_width() / TEXT_SS, s.get_height() / TEXT_SS
+
+
+_PIXEL_CACHE = {}
+PIXEL_UP = 4
+
+
+def _pixel_surface(surf):
+    """Pixel art pre-enlarged with hard edges, so it can then be drawn smoothly at any camera scale without crawl."""
+    key = id(surf)
+    if key not in _PIXEL_CACHE:
+        w, h = surf.get_width(), surf.get_height()
+        big = cairo.ImageSurface(cairo.FORMAT_ARGB32, w * PIXEL_UP, h * PIXEL_UP)
+        c = cairo.Context(big)
+        c.scale(PIXEL_UP, PIXEL_UP)
+        c.set_source_surface(surf, 0, 0)
+        c.get_source().set_filter(cairo.FILTER_NEAREST)
+        c.paint()
+        _PIXEL_CACHE[key] = (surf, big)
+    return _PIXEL_CACHE[key][1]
 
 
 def draw_image(ctx, surf, x, y, scale=1.0, rot=0.0, anchor=(0.5, 0.5), alpha=1.0, nearest=False):
+    if nearest:
+        surf, scale = _pixel_surface(surf), scale / PIXEL_UP
     w, h = surf.get_width(), surf.get_height()
     ctx.save()
     ctx.translate(x, y)
@@ -140,7 +172,7 @@ def draw_image(ctx, surf, x, y, scale=1.0, rot=0.0, anchor=(0.5, 0.5), alpha=1.0
     ctx.scale(scale, scale)
     ctx.translate(-w * anchor[0], -h * anchor[1])
     ctx.set_source_surface(surf, 0, 0)
-    ctx.get_source().set_filter(cairo.FILTER_NEAREST if nearest else cairo.FILTER_GOOD)
+    ctx.get_source().set_filter(cairo.FILTER_BILINEAR if nearest else cairo.FILTER_GOOD)
     ctx.paint_with_alpha(alpha)
     ctx.restore()
 
@@ -245,12 +277,68 @@ def fill_round_rect(ctx, x, y, w, h, r, color, alpha=1.0):
     ctx.restore()
 
 
+# ---------- whiteboard widgets shared by chapters ----------
+
+GREY = (120, 120, 130)
+PURPLE = (140, 90, 190)
+
+
+def sprite(name):
+    return pil_to_surface(Image.open(ROOT / f"assets/sprites/{name}.png"))
+
+
+def rich(ctx, segs, x, y, anchor="m", alpha=1.0, scale=1.0):
+    """Lay out (text, font, size, color[, dy]) segments on one baseline; used for subscripts and mixed fonts."""
+    widths = [text_size(s[0], s[1], s[2])[0] - 10 for s in segs]
+    total = sum(widths)
+    x0 = {"l": 0, "m": -total / 2, "r": -total}[anchor]
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(scale, scale)
+    cx = x0
+    for s, w in zip(segs, widths):
+        dy = s[4] if len(s) > 4 else 0
+        draw_text(ctx, s[0], s[1], s[2], s[3], cx - 5, dy, anchor="lm", alpha=alpha)
+        cx += w
+    ctx.restore()
+
+
+def pill(ctx, x, y, txt, col, s=1.0, size=30, fill=(255, 255, 255)):
+    if s <= 0:
+        return
+    tw, th = text_size(txt, "hand", size)
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(s, s)
+    fill_round_rect(ctx, -tw / 2 - 8, -th / 2 + 2, tw + 16, th - 4, (th - 4) / 2, fill)
+    stroke(ctx, rect_pts(-tw / 2 - 8, -th / 2 + 2, tw + 16, th - 4, (th - 4) / 2 - 1), 1, col, 3)
+    draw_text(ctx, txt, "hand", size, col, 0, 0)
+    ctx.restore()
+
+
+def card(ctx, x, y, w, h, col, fill, s=1.0, seed=0, width=4, shadow=True):
+    """Hand-outlined card with a soft offset shadow so it lifts off the paper."""
+    if s <= 0:
+        return
+    ctx.save()
+    ctx.translate(x + w / 2, y + h / 2)
+    ctx.scale(s, s)
+    ctx.translate(-x - w / 2, -y - h / 2)
+    if shadow:
+        fill_round_rect(ctx, x + 5, y + 8, w, h, 18, (60, 60, 90), 0.10)
+    fill_round_rect(ctx, x, y, w, h, 18, fill)
+    stroke(ctx, jitter(rect_pts(x, y, w, h, 18), seed), 1, col, width)
+    ctx.restore()
+
+
 # ---------- timeline ----------
 
 class Timeline:
     LEAD, GAP, TRANS, TAIL = 0.7, 0.45, 1.0, 2.2
 
-    def __init__(self, audio_dir):
+    def __init__(self, audio_dir, tail=None):
+        if tail is not None:
+            self.TAIL = tail
         self.lines = json.loads((Path(audio_dir) / "timeline.json").read_text(encoding="utf-8"))
         t = self.LEAD
         self.start = {}
@@ -664,8 +752,8 @@ def mix_audio(tl, events, path):
         speaking[s:s + len(data)] = 1
     duck = np.convolve(speaking, np.ones(SR // 5) / (SR // 5), mode="same")
     music = bgm(tl.total + 1)[:n] * 0.06 * (1 - 0.55 * duck)
-    fade = np.minimum(1, (tl.total + 1 - np.arange(n) / SR) / 2.0).clip(0, 1)
-    music *= fade
+    ts = np.arange(n) / SR
+    music *= np.clip((tl.total - 0.15 - ts) / 2.5, 0, 1) * np.clip(ts / 0.6, 0, 1)
     fx = np.zeros(n)
     cache = {}
     for t, name, g in events:
@@ -693,19 +781,34 @@ def mix_audio(tl, events, path):
 # ---------- chapter base and runner ----------
 
 class Chapter:
-    """Subclasses set SCENES (scene name -> method name) and fill cues, events and presenter schedule."""
+    """Subclasses set SCENES (scene name -> method name) and fill cues, events, camera moves and presenter schedule.
+
+    The board is drawn in 1920x1080 "board" units and placed on screen by a camera (S, tx, ty):
+    screen = S * board + (tx, ty). The presenter and subtitles sit on top in screen space and never move.
+    """
 
     SCENES: dict = {}
-    STAGE = (20, 20, 0.8)
+    STAGE = (0.88, -20.0, -6.0)   # default camera for whiteboard scenes
+    SCENE_CAM: dict = {}          # per-scene default camera overrides
+    FOCUS = (690.0, 478.0)        # centre of the screen area left of the presenter
+    FREE = (1300.0, 900.0)        # size of that area; look() fits a board rect into it
+    ZMAX = 1.3                    # largest push-in relative to STAGE
+    BREATH = (0.010, 9.0)         # slow in-out drift: amplitude and period in seconds
+    TAIL = None                   # seconds held after the last line; None keeps the timeline default
+    FADE_IN, FADE_OUT = 0.35, 0.0
 
     def __init__(self, tl):
         self.tl = tl
-        self.stage = self.STAGE
         self.subs = tl.subtitles()
         self.events = []
+        self._cams = []
         for t, _, _ in tl.switch:
             self.events.append((t, "whoosh", 0.55))
         self.setup()
+        for t, _, b in tl.switch:
+            self._cams.append((t, 0.0, self.SCENE_CAM.get(b, self.STAGE)))
+        self._cams.sort(key=lambda c: c[0])
+        self._cam0 = self.SCENE_CAM.get(tl.lines[0]["scene"], self.STAGE)
         self.teacher = Presenter(tl, self.schedule(), entrance=self.entrance())
         self.events += self.teacher.events()
 
@@ -721,35 +824,61 @@ class Chapter:
     def cue(self, lid, key, frac=0.0):
         return self.tl.cue(lid, key, frac)
 
+    # ----- camera -----
+    def scene_name(self, t):
+        cur = self.tl.lines[0]["scene"]
+        for ts, _, b in self.tl.switch:
+            if t >= ts:
+                cur = b
+        return cur
+
+    def look(self, t, x0, y0, x1, y1, dur=1.5, zmax=None):
+        """From time t, ease the camera so the board rect (x0, y0)-(x1, y1) fills the free area."""
+        s = min(self.FREE[0] / (x1 - x0), self.FREE[1] / (y1 - y0), self.STAGE[0] * (zmax or self.ZMAX))
+        self._cams.append((t, dur, (s, self.FOCUS[0] - s * (x0 + x1) / 2, self.FOCUS[1] - s * (y0 + y1) / 2)))
+
+    def back(self, t, dur=1.5):
+        """From time t, ease the camera back to the scene's default framing."""
+        self._cams.append((t, dur, self.SCENE_CAM.get(self.scene_name(t), self.STAGE)))
+
+    def camera(self, t):
+        state = self._cam0
+        for t0, dur, target in self._cams:
+            if t < t0:
+                break
+            f = 1.0 if dur <= 0 else ease_io((t - t0) / dur)
+            state = tuple(a + (b - a) * f for a, b in zip(state, target))
+        return state
+
     def draw_board(self, ctx):
         ctx.set_source_rgba(*rgb(PAPER))
         ctx.paint()
+        x0, y0, x1, y1 = ctx.clip_extents()
         ctx.set_source_rgba(*rgb(GRIDC))
         ctx.set_line_width(1.2)
-        for x in range(-96, int(W * 1.4), 48):
-            ctx.move_to(x + 0.5, -96)
-            ctx.line_to(x + 0.5, H * 1.4)
-        for y in range(-96, int(H * 1.4), 48):
-            ctx.move_to(-96, y + 0.5)
-            ctx.line_to(W * 1.4, y + 0.5)
+        for x in range(int(x0 // 48) * 48, int(x1) + 48, 48):
+            ctx.move_to(x + 0.5, y0)
+            ctx.line_to(x + 0.5, y1)
+        for y in range(int(y0 // 48) * 48, int(y1) + 48, 48):
+            ctx.move_to(x0, y + 0.5)
+            ctx.line_to(x1, y + 0.5)
         ctx.stroke()
 
     def scene_at(self, t):
+        """Scenes on screen at t as (draw fn, screen-space x offset, time used to evaluate the camera)."""
         scenes = {k: getattr(self, v) for k, v in self.SCENES.items()}
         cur = self.tl.lines[0]["scene"]
-        span = W / self.stage[2]
         for ts, a, b in self.tl.switch:
             if t < ts:
-                return [(scenes[cur], 0.0)]
+                return [(scenes[cur], 0.0, t)]
             if t < ts + 0.9:
                 e = ease_io((t - ts) / 0.9)
-                return [(scenes[a], -span * e), (scenes[b], span * (1 - e))]
+                return [(scenes[a], -W * e, ts - 1e-3), (scenes[b], W * (1 - e), t)]
             cur = b
-        return [(scenes[cur], 0.0)]
+        return [(scenes[cur], 0.0, t)]
 
     def draw_subtitle(self, ctx, t):
-        x0, _, s = self.stage
-        cx, cy = x0 + s * 960, 1000
+        cx, cy = self.FOCUS[0] + 10, 1000
         for a, b, txt in self.subs:
             if a <= t < b:
                 tw, th = text_size(txt, "sub", 42)
@@ -760,18 +889,29 @@ class Chapter:
     def frame(self, t):
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
         ctx = cairo.Context(surf)
-        x0, y0, s = self.stage
-        for fn, dx in self.scene_at(t):
+        amp, period = self.BREATH
+        breath = 1 + amp * math.sin(2 * math.pi * t / period)
+        fx, fy = self.FOCUS
+        for fn, dx, tc in self.scene_at(t):
+            s, tx, ty = self.camera(tc)
+            s, tx, ty = s * breath, fx - (fx - tx) * breath, fy - (fy - ty) * breath
             ctx.save()
-            ctx.translate(x0, y0)
-            ctx.scale(s, s)
-            ctx.translate(dx, 0)
-            ctx.rectangle(-x0 / s, -y0 / s, W / s, H / s)
+            ctx.rectangle(dx, 0, W, H)
             ctx.clip()
+            ctx.translate(dx + tx, ty)
+            ctx.scale(s, s)
             fn(ctx, t)
             ctx.restore()
         self.teacher.draw(ctx, t)
         self.draw_subtitle(ctx, t)
+        veil = 0.0
+        if self.FADE_IN and t < self.FADE_IN:
+            veil = 1 - t / self.FADE_IN
+        if self.FADE_OUT and t > self.tl.total - self.FADE_OUT:
+            veil = max(veil, clamp01((t - (self.tl.total - self.FADE_OUT)) / (self.FADE_OUT - 0.1)))
+        if veil > 0:
+            ctx.set_source_rgba(*rgb(PAPER, veil))
+            ctx.paint()
         surf.flush()
         return surf
 
@@ -781,7 +921,7 @@ def run(chapter_cls, name):
     ap.add_argument("--stills")
     ap.add_argument("--out", default=f"build/{name}/{name}.mp4")
     args = ap.parse_args()
-    tl = Timeline(ROOT / f"build/{name}/audio")
+    tl = Timeline(ROOT / f"build/{name}/audio", tail=chapter_cls.TAIL)
     ch = chapter_cls(tl)
     out = ROOT / args.out
     out.parent.mkdir(parents=True, exist_ok=True)

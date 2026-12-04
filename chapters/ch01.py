@@ -1,4 +1,5 @@
-"""Chapter 0 + 1: opening, CG coordinates, keyframe vs procedural, two-layer diagram, skinning, five branches.
+"""Episode 1 (chapters 0 + 1): opening, CG coordinates, keyframe vs procedural, two-layer diagram, skinning,
+boundaries, then a three-point recap and the teaser for episode 2.
 
 Usage:
   .venv/bin/python chapters/ch01.py --stills 5,40,80
@@ -11,67 +12,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import cairo
-from PIL import Image
-
 from pipeline.render.engine import (
-    BLUE, GREEN, INK, ORANGE, RED, ROOT, Chapter, arrow, clamp01, draw_image, draw_text, ease_io, ease_out,
-    ellipse_pts, fill_round_rect, jitter, line_pts, pil_to_surface, pop, rect_pts, rgb, run, stroke, text_size,
+    BLUE, GREEN, GREY, INK, ORANGE, PURPLE, RED, Chapter, arrow, card, clamp01, draw_image, draw_text, ease_io,
+    ease_out, ellipse_pts, fill_round_rect, jitter, line_pts, pill, pop, pop_soft, rect_pts, rgb, rich, run, sprite,
+    stroke,
 )
-from pipeline.render.world import MUSHROOM_BASE, World, draw_cursor
-
-GREY = (120, 120, 130)
-PURPLE = (140, 90, 190)
-
-
-def sprite(name):
-    return pil_to_surface(Image.open(ROOT / f"assets/sprites/{name}.png"))
-
-
-def rich(ctx, segs, x, y, anchor="m", alpha=1.0, scale=1.0):
-    """Lay out (text, font, size, color[, dy]) segments on one baseline; used for subscripts and mixed fonts."""
-    widths = [text_size(s[0], s[1], s[2])[0] - 10 for s in segs]
-    total = sum(widths)
-    x0 = {"l": 0, "m": -total / 2, "r": -total}[anchor]
-    ctx.save()
-    ctx.translate(x, y)
-    ctx.scale(scale, scale)
-    cx = x0
-    for s, w in zip(segs, widths):
-        dy = s[4] if len(s) > 4 else 0
-        draw_text(ctx, s[0], s[1], s[2], s[3], cx - 5, dy, anchor="lm", alpha=alpha)
-        cx += w
-    ctx.restore()
-
-
-def pill(ctx, x, y, txt, col, s=1.0, size=30, fill=(255, 255, 255)):
-    if s <= 0:
-        return
-    tw, th = text_size(txt, "hand", size)
-    ctx.save()
-    ctx.translate(x, y)
-    ctx.scale(s, s)
-    fill_round_rect(ctx, -tw / 2 - 8, -th / 2 + 2, tw + 16, th - 4, (th - 4) / 2, fill)
-    stroke(ctx, rect_pts(-tw / 2 - 8, -th / 2 + 2, tw + 16, th - 4, (th - 4) / 2 - 1), 1, col, 3)
-    draw_text(ctx, txt, "hand", size, col, 0, 0)
-    ctx.restore()
-
-
-def card(ctx, x, y, w, h, col, fill, s=1.0, seed=0, width=4):
-    if s <= 0:
-        return
-    ctx.save()
-    ctx.translate(x + w / 2, y + h / 2)
-    ctx.scale(s, s)
-    ctx.translate(-x - w / 2, -y - h / 2)
-    fill_round_rect(ctx, x, y, w, h, 18, fill)
-    stroke(ctx, jitter(rect_pts(x, y, w, h, 18), seed), 1, col, width)
-    ctx.restore()
+from pipeline.render.world import MUSHROOM_BASE, WORLD_CAM, World, draw_cursor
 
 
 class Ch01(Chapter):
     SCENES = {"world": "draw_world", "cg": "draw_cg", "kf": "draw_kf", "poke": "draw_poke",
-              "layers": "draw_layers", "skin": "draw_skin", "bound": "draw_bound", "branches": "draw_branches"}
+              "layers": "draw_layers", "skin": "draw_skin", "bound": "draw_bound", "recap": "draw_recap",
+              "next": "draw_next"}
+    SCENE_CAM = {"world": WORLD_CAM, "next": WORLD_CAM}
+    TAIL = 4.2
+    FADE_OUT = 0.9
 
     def setup(self):
         tl, c = self.tl, self.cue
@@ -104,24 +59,50 @@ class Ch01(Chapter):
             "sine": c("c1_skin", "正弦波"), "fishvine": c("c1_skin", "鱼群和藤蔓"),
             "bd_in": tl.start["c1_bound"], "bd1": c("c1_bound", "不等于物理模拟"), "bd1b": c("c1_bound", "三角函数"),
             "bd2": c("c1_bound", "不等于 AI 动画"), "bd2a": c("c1_bound", "海量数据"), "bd2b": c("c1_bound", "工程师亲手"),
-            "br_in": tl.start["c1_branch"], "b1": c("c1_branch", "蘑菇"), "b2": c("c1_branch", "毛毛虫"),
-            "b3": c("c1_branch", "变色龙"), "b4": c("c1_branch", "鱼群"), "b5": c("c1_branch", "藤蔓"),
-            "stairs": c("c1_branch", "从单个点受力出发"), "detail": c("c1_branch", "数学和工程细节"),
+            "rc_in": tl.start["c1_recap"], "rc_three": c("c1_recap", "记住三件事"),
+            "r1": c("c1_recap", "第一"), "r1b": c("c1_recap", "每一帧都拿"),
+            "r2": c("c1_recap", "第二"), "r2b": c("c1_recap", "那是绑骨"),
+            "r3": c("c1_recap", "第三"), "r3b": c("c1_recap", "规则是人亲手"),
+            "nx_in": tl.start["c1_next"], "nx_back": c("c1_next", "回到这个小世界"),
+            "nx_five": c("c1_next", "五大分支"), "n1": c("c1_next", "蘑菇"), "n2": c("c1_next", "毛毛虫"),
+            "n3": c("c1_next", "变色龙"), "n4": c("c1_next", "鱼群"), "n5": c("c1_next", "藤蔓"),
+            "nx_easy": c("c1_next", "从最简单的那一个"), "bye": c("c1_next", "我们下期见"),
         }
-        self.world = World(tl.total, tongue_times=[k["tongue"]],
-                           pokes=[(k["poke1"] + 0.05, 5.0), (k["poke2"] + 0.05, -14.0)])
-        self.spr = {n: sprite(n) for n in ["mushroom", "cat_head", "cat_seg", "chameleon", "fish_orange",
-                                           "fish_blue", "twig", "bud", "leaf"]}
+        self.world = World(tl.total, tongue_times=[k["tongue"], k["n3"] + 0.1],
+                           pokes=[(k["poke1"] + 0.05, 5.0), (k["poke2"] + 0.05, -14.0), (k["n1"], 6.0)])
+        self.spr = {n: sprite(n) for n in ["mushroom", "fish_orange", "twig"]}
         ev = self.events
         for key in ["panel", "zero", "card1", "card3", "card2", "kf0", "kf30", "state", "rule", "draw",
-                    "d1", "d2", "d3", "p1", "p2", "ex1", "ex2", "ex3", "bd1", "bd2", "b1", "b2", "b3", "b4", "b5"]:
+                    "d1", "d2", "d3", "p1", "p2", "ex1", "ex2", "ex3", "bd1", "bd2", "r1", "r2", "r3",
+                    "n1", "n2", "n3", "n4", "n5"]:
             ev.append((k[key], "pop", 0.4))
         for key in ["cg_title", "branch", "interp", "bezier", "next", "la_two", "deform", "bones", "weights",
-                    "blend", "stairs"]:
+                    "blend", "rc_three"]:
             ev.append((k[key], "pen", 0.3))
         ev += [(k["tongue"], "slurp", 0.5), (k["sweep"], "tick", 0.35), (k["title"], "ding", 0.45),
                (k["frozen"], "tick", 0.4), (k["stair"], "boing", 0.3), (k["poke1"] + 0.05, "boing", 0.35),
-               (k["poke2"] + 0.05, "boing", 0.6), (k["poke2"] + 0.05, "boom", 0.25), (k["detail"], "ding", 0.35)]
+               (k["poke2"] + 0.05, "boing", 0.6), (k["poke2"] + 0.05, "boom", 0.25),
+               (k["r1b"], "tick", 0.3), (k["r2b"], "tick", 0.3), (k["r3b"] + 1.2, "ding", 0.3),
+               (k["n3"] + 0.1, "slurp", 0.4), (k["nx_five"], "ding", 0.4), (k["bye"], "whoosh_s", 0.45),
+               (k["bye"] + 0.25, "ding", 0.5)]
+        self._camera_moves()
+
+    def _camera_moves(self):
+        """Push in on whatever is being explained, pull back when the whole board matters."""
+        k, tl = self.k, self.tl
+        self.look(k["branch"] - 0.3, 120, 190, 1520, 850)
+        self.look(k["kf0"] - 0.4, 40, 10, 1000, 560)
+        self.back(k["bezier"] - 0.5)
+        self.look(k["loop_in"] - 0.2, 960, 10, 1620, 800)
+        self.look(k["la_in"], 160, 150, 1520, 680, dur=2.5)
+        self.back(k["la_two"] - 1.0)
+        self.look(k["sk_in"] + 0.3, 60, 30, 900, 750)
+        self.look(k["pipe"] - 0.3, 900, 20, 1620, 720)
+        self.back(k["meme"] - 0.6)
+        self.look(k["bd1"] - 0.2, 60, 30, 860, 770)
+        self.look(k["bd2"] - 0.4, 820, 30, 1600, 770)
+        self.back(tl.end("c1_bound") - 2.2)
+        self.look(k["rc_in"], 100, 20, 1540, 900, dur=3.0)
 
     def schedule(self):
         k, c, sw = self.k, self.cue, [s[0] for s in self.tl.switch]
@@ -138,8 +119,10 @@ class Ch01(Chapter):
             (sw[4], "front"), (k["bones"], "look"), (k["skin"], "point"), (k["pipe"], "front"), (k["p2"], "point"),
             (k["p34"], "front"), (k["meme"], "happy"), (k["live2d"], "look"), (k["fishvine"], "point"),
             (sw[5], "front"), (k["bd1"], "point"), (k["bd2"], "point"), (k["bd2b"], "front"),
-            (sw[6], "front"), (k["b1"], "point"), (k["b5"] + 1.0, "look"), (k["stairs"], "front"),
-            (k["detail"], "happy"),
+            (sw[6], "front"), (k["r1"], "point"), (k["r1b"], "look"), (k["r2"], "point"), (k["r2b"], "front"),
+            (k["r3"], "point"), (k["r3b"], "happy"),
+            (sw[7], "think"), (k["nx_back"], "look"), (k["n1"], "point"), (k["nx_easy"], "front"),
+            (k["bye"], "happy"),
         ]
 
     # ----- 0 opening world -----
@@ -149,17 +132,18 @@ class Ch01(Chapter):
         self._keyframe_panel(ctx, t)
         if t >= k["title"]:
             s = pop(t - k["title"])
-            draw_text(ctx, "程序化动画", "hand", 132, BLUE, 960, 330, scale=s, stroke=8)
-            draw_text(ctx, "Procedural Animation", "hand", 40, INK, 960, 425,
+            draw_text(ctx, "程序化动画", "hand", 140, BLUE, 880, 340, scale=s, stroke=8)
+            draw_text(ctx, "Procedural Animation", "hand", 42, INK, 880, 440,
                       alpha=ease_out((t - k["title"] - 0.3) / 0.5), stroke=4)
+            pill(ctx, 880, 520, "合集 · 第 1 集", ORANGE, pop(t - k["title"] - 0.7), size=36)
 
     def _keyframe_panel(self, ctx, t):
         k = self.k
         if t < k["panel"]:
             return
         p = ease_out((t - k["panel"]) / 0.5)
-        y0 = -140 + 200 * p
-        x0, w, h = 430, 1060, 120
+        y0 = -140 + 250 * p
+        x0, w, h = 350, 1060, 120
         fill_round_rect(ctx, x0 + 6, y0 + 8, w, h, 18, (0, 0, 0), 0.12)
         fill_round_rect(ctx, x0, y0, w, h, 18, (255, 255, 255), 0.96)
         draw_text(ctx, "时间轴", "hand", 34, INK, x0 + 30, y0 + 38, anchor="lm")
@@ -197,13 +181,13 @@ class Ch01(Chapter):
     def draw_cg(self, ctx, t):
         k = self.k
         self.draw_board(ctx)
-        draw_text(ctx, "计算机图形学", "hand", 76, INK, 960, 110, reveal=ease_out((t - k["cg_title"]) / 0.9))
-        stroke(ctx, jitter(line_pts(730, 160, 1190, 160), 3), ease_out((t - k["cg_title"] - 0.5) / 0.6), BLUE, 6)
+        draw_text(ctx, "计算机图形学", "hand", 76, INK, 820, 110, reveal=ease_out((t - k["cg_title"]) / 0.9))
+        stroke(ctx, jitter(line_pts(590, 160, 1050, 160), 3), ease_out((t - k["cg_title"] - 0.5) / 0.6), BLUE, 6)
         if t >= k["cg_three"]:
-            draw_text(ctx, "三大块", "hand", 34, GREY, 1260, 115, anchor="lm", alpha=ease_out((t - k["cg_three"]) / 0.4))
-        cards = [("card1", 270, "建模", "长什么样", BLUE, (231, 239, 252)),
-                 ("card2", 790, "动画与模拟", "怎么动起来", GREEN, (229, 246, 235)),
-                 ("card3", 1310, "渲染", "光怎么变成像素", ORANGE, (253, 238, 226))]
+            draw_text(ctx, "三大块", "hand", 36, GREY, 1120, 115, anchor="lm", alpha=ease_out((t - k["cg_three"]) / 0.4))
+        cards = [("card1", 130, "建模", "长什么样", BLUE, (231, 239, 252)),
+                 ("card2", 650, "动画与模拟", "怎么动起来", GREEN, (229, 246, 235)),
+                 ("card3", 1170, "渲染", "光怎么变成像素", ORANGE, (253, 238, 226))]
         for key, x, title, sub, col, fill in cards:
             if t < k[key]:
                 continue
@@ -215,27 +199,39 @@ class Ch01(Chapter):
             ctx.translate(-cx, -345)
             if key == "card2":
                 fill_round_rect(ctx, x - 14, 206, 368, 278, 26, (255, 226, 110), 0.55 * ease_out((t - k[key] - 0.3) / 0.5))
+            fill_round_rect(ctx, x + 5, 228, 340, 250, 20, (60, 60, 90), 0.10)
             fill_round_rect(ctx, x, 220, 340, 250, 20, fill)
             stroke(ctx, jitter(rect_pts(x, 220, 340, 250, 20), len(key) * 7 + x % 13), 1, col, 5)
-            draw_text(ctx, title, "hand", 54, col, cx, 300)
-            draw_text(ctx, sub, "hand", 32, INK, cx, 370)
+            draw_text(ctx, title, "hand", 56, col, cx, 300)
+            draw_text(ctx, sub, "hand", 34, INK, cx, 372)
             ctx.restore()
         if t >= k["branch"]:
             tb = t - k["branch"]
-            for i, (bx, label, col) in enumerate([(330, "关键帧", INK), (790, "动作捕捉", INK), (1250, "程序化动画", ORANGE)]):
+            for i, (bx, label, col) in enumerate([(190, "关键帧", INK), (650, "动作捕捉", INK), (1110, "程序化动画", ORANGE)]):
                 ta = tb - 0.25 * i
-                arrow(ctx, 960, 488, bx + 170, 600, ease_out(ta / 0.45), GREEN, 5, seed=40 + i)
+                arrow(ctx, 820, 488, bx + 170, 600, ease_out(ta / 0.45), GREEN, 5, seed=40 + i)
                 if ta > 0.35:
                     card(ctx, bx, 612, 340, 96, col, (255, 255, 255), pop(ta - 0.35), seed=60 + i)
-                    draw_text(ctx, label, "hand", 44, col, bx + 170, 660, scale=pop(ta - 0.35))
-            stroke(ctx, jitter(ellipse_pts(1420, 660, 230, 82, turns=1.12), 77, 2.5), ease_out((tb - 1.3) / 0.7), RED, 6)
+                    draw_text(ctx, label, "hand", 46, col, bx + 170, 660, scale=pop(ta - 0.35))
+            stroke(ctx, jitter(ellipse_pts(1280, 660, 230, 82, turns=1.12), 77, 2.5), ease_out((tb - 1.3) / 0.7), RED, 6)
             if tb > 2.0:
-                draw_text(ctx, "今天的主角", "hand", 36, RED, 1420, 790, alpha=ease_out((tb - 2.0) / 0.4))
+                draw_text(ctx, "今天的主角", "hand", 40, RED, 1280, 795, alpha=ease_out((tb - 2.0) / 0.4))
 
     # ----- 1.2 keyframes vs procedural -----
     def draw_kf(self, ctx, t):
         k = self.k
         self.draw_board(ctx)
+        fade = 1 - ease_out((t - k["loop_in"]) / 0.9)
+        if fade > 0:
+            ctx.push_group()
+            self._kf_left(ctx, t)
+            ctx.pop_group_to_source()
+            ctx.paint_with_alpha(fade)
+        if t >= k["loop_in"]:
+            self._loop(ctx, t)
+
+    def _kf_left(self, ctx, t):
+        k = self.k
         ms = self.spr["mushroom"]
         draw_text(ctx, "关键帧动画", "hand", 58, INK, 560, 70)
         tx0, tx1, ty = 330, 900, 170
@@ -286,7 +282,7 @@ class Ch01(Chapter):
             draw_text(ctx, "缓动曲线", "hand", 40, GREEN, 160, row_e - 100, scale=pop(t - k["bezier"]))
             draw_text(ctx, "两头慢、中间快", "hand", 30, GREY, 160, row_e - 50, alpha=a)
             ga = a * (1 - ease_out((t - k["stair"]) / 0.4))
-            gx, gy, gw, gh = 1080, 300, 460, 320
+            gx, gy, gw, gh = 1060, 300, 460, 320
             draw_text(ctx, "贝塞尔缓动曲线", "hand", 44, GREEN, gx + gw / 2, gy - 70, alpha=ga)
             stroke(ctx, line_pts(gx, gy + gh, gx + gw, gy + gh), 1, INK, 3, alpha=ga)
             stroke(ctx, line_pts(gx, gy + gh, gx, gy), 1, INK, 3, alpha=ga)
@@ -325,7 +321,7 @@ class Ch01(Chapter):
                 draw_text(ctx, "早已写死", "hand", 34, BLUE, x15, ty - 62, scale=pop(t - k["frozen"]), rot=-0.05)
         stair_a = ease_out((t - k["stair"] - 0.3) / 0.4) * (1 - ease_out((t - k["loop_in"]) / 0.5))
         if stair_a > 0:
-            bx, by = 1060, 640
+            bx, by = 1010, 640
             ctx.save()
             ctx.move_to(bx, by)
             for i in range(4):
@@ -338,13 +334,11 @@ class Ch01(Chapter):
             ctx.fill()
             ctx.restore()
             draw_text(ctx, "+10 cm ?", "hand", 48, RED, bx + 300, by - 330, alpha=stair_a, scale=pop(t - k["stair"]))
-            draw_text(ctx, "每种坡度都提前画一遍？", "hand", 34, INK, bx + 275, by + 60, alpha=stair_a)
-        if t >= k["loop_in"]:
-            self._loop(ctx, t)
+            draw_text(ctx, "每种坡度都提前画一遍？", "hand", 36, INK, bx + 275, by + 60, alpha=stair_a)
 
     def _loop(self, ctx, t):
         k = self.k
-        cx, cy, r = 1350, 430, 210
+        cx, cy, r = 1290, 430, 210
         draw_text(ctx, "程序化动画", "hand", 54, ORANGE, cx, 70, scale=pop(t - k["loop_in"]))
         if t >= k["nostore"]:
             draw_text(ctx, "不存姿势，只存规则", "hand", 36, INK, cx, 135, reveal=ease_out((t - k["nostore"]) / 0.8))
@@ -409,9 +403,9 @@ class Ch01(Chapter):
                            1, ORANGE, 6, alpha=1 - q)
         if t >= k["norule"]:
             a = ease_out((t - k["norule"]) / 0.5)
-            fill_round_rect(ctx, 1020, 120, 640, 150, 20, (255, 255, 255), 0.92 * a)
-            draw_text(ctx, "同一条规则", "hand", 40, INK, 1340, 165, alpha=a)
-            rich(ctx, [("m·a = −k·x − c·v", "mono", 34, BLUE)], 1340, 225, alpha=a)
+            fill_round_rect(ctx, 900, 110, 640, 170, 20, (255, 255, 255), 0.94 * a)
+            draw_text(ctx, "同一条规则", "hand", 46, INK, 1220, 160, alpha=a)
+            rich(ctx, [("m·a = −k·x − c·v", "mono", 38, BLUE)], 1220, 228, alpha=a)
 
     # ----- 1.3 two layers -----
     def draw_layers(self, ctx, t):
@@ -419,7 +413,7 @@ class Ch01(Chapter):
         self.draw_board(ctx)
         fade = 1 - ease_out((t - k["la_two"]) / 0.5)
         if fade > 0:
-            for i, (x, txt, col) in enumerate([(480, "程序化动画", ORANGE), (960, "绑骨动画", BLUE), (1440, "摇头表情包", PURPLE)]):
+            for i, (x, txt, col) in enumerate([(400, "程序化动画", ORANGE), (840, "绑骨动画", BLUE), (1280, "摇头表情包", PURPLE)]):
                 s = pop(t - k["la_in"] - 0.6 - 0.5 * i)
                 ctx.save()
                 ctx.push_group()
@@ -429,8 +423,8 @@ class Ch01(Chapter):
                 ctx.paint_with_alpha(fade * clamp01(s * 1.5))
                 ctx.restore()
             if t >= k["la_q"]:
-                draw_text(ctx, "谁包含谁？", "hand", 64, RED, 960, 560, scale=pop(t - k["la_q"]), alpha=fade)
-                for x in (720, 1200):
+                draw_text(ctx, "谁包含谁？", "hand", 68, RED, 840, 560, scale=pop(t - k["la_q"]), alpha=fade)
+                for x in (620, 1060):
                     stroke(ctx, jitter(line_pts(x - 20, 430, x + 20, 500), 3), 1, GREY, 3, dash=[8, 8], alpha=fade)
         if t < k["la_two"]:
             return
@@ -438,30 +432,30 @@ class Ch01(Chapter):
                  (560, "变形层：数值怎么改画面", ORANGE, (253, 240, 228), "deform")]
         for i, (y, title, col, fill, key) in enumerate(bands):
             p = ease_out((t - k["la_two"] - 0.3 * i) / 0.6)
-            fill_round_rect(ctx, 150, y, 1500, 300, 24, fill, p)
-            stroke(ctx, jitter(rect_pts(150, y, 1500, 300, 24), 31 + i), p, col, 5)
-            draw_text(ctx, title, "hand", 40, col, 190, y + 45, anchor="lm", reveal=ease_out((t - k[key]) / 0.7) if t >= k[key] else 0)
-            draw_text(ctx, "上层" if i == 0 else "下层", "hand", 34, col, 1610, y + 45, anchor="rm", alpha=p)
+            fill_round_rect(ctx, 110, y, 1460, 300, 24, fill, p)
+            stroke(ctx, jitter(rect_pts(110, y, 1460, 300, 24), 31 + i), p, col, 5)
+            draw_text(ctx, title, "hand", 42, col, 150, y + 45, anchor="lm", reveal=ease_out((t - k[key]) / 0.7) if t >= k[key] else 0)
+            draw_text(ctx, "上层" if i == 0 else "下层", "hand", 36, col, 1530, y + 45, anchor="rm", alpha=p)
         a = ease_out((t - k["la_two"] - 0.6) / 0.5)
-        arrow(ctx, 900, 440, 900, 550, a, INK, 5, seed=5)
-        draw_text(ctx, "动作数值", "hand", 30, INK, 930, 495, anchor="lm", alpha=a)
-        for key, x, txt in [("d1", 420, "关键帧"), ("d2", 900, "动作捕捉"), ("d3", 1380, "程序化规则")]:
+        arrow(ctx, 840, 440, 840, 550, a, INK, 5, seed=5)
+        draw_text(ctx, "动作数值", "hand", 34, INK, 870, 495, anchor="lm", alpha=a)
+        for key, x, txt in [("d1", 370, "关键帧"), ("d2", 840, "动作捕捉"), ("d3", 1310, "程序化规则")]:
             if t >= k[key]:
                 s = pop(t - k[key])
                 card(ctx, x - 180, 230, 360, 130, BLUE, (255, 255, 255), s, seed=x % 41)
                 draw_text(ctx, txt, "hand", 46, ORANGE if key == "d3" else BLUE, x, 295, scale=s)
         if t >= k["deform"]:
-            for i, (x, txt) in enumerate([(420, "绑骨 + 蒙皮"), (900, "变形网格"), (1380, "直接改位置或结构")]):
+            for i, (x, txt) in enumerate([(370, "绑骨 + 蒙皮"), (840, "变形网格"), (1310, "直接改位置或结构")]):
                 s = pop(t - k["deform"] - 0.9 - 0.35 * i)
                 card(ctx, x - 200, 660, 400, 130, ORANGE, (255, 255, 255), s, seed=x % 37)
                 draw_text(ctx, txt, "hand", 42, ORANGE, x, 725, scale=s)
 
     # ----- 1.3 skinning and pipeline -----
     def _arm(self, t):
-        sx, sy = 150, 500
+        sx, sy = 150, 600
         l1, l2 = 330, 290
         th1 = -0.15 + 0.12 * math.sin(t * 1.3)
-        th2 = -0.95 * (0.5 - 0.5 * math.cos(t * 1.7))
+        th2 = -0.8 * (0.5 - 0.5 * math.cos(t * 1.7))
         ex, ey = sx + l1 * math.cos(th1), sy + l1 * math.sin(th1)
         wx, wy = ex + l2 * math.cos(th1 + th2), ey + l2 * math.sin(th1 + th2)
 
@@ -489,6 +483,9 @@ class Ch01(Chapter):
         k = self.k
         self.draw_board(ctx)
         sh, el, wr, th2, verts = self._arm(t - k["bones"] if t > k["bones"] else 0.0)
+        # the arm demo steps aside while the camera is on the pipeline, then comes back for the wide shot
+        arm_a = 1 - ease_out((t - k["pipe"] + 0.4) / 0.7) + ease_out((t - k["meme"] + 0.6) / 0.8)
+        ctx.push_group()
         if t >= k["weights"]:
             a = ease_out((t - k["weights"]) / 0.6)
             top, bot = verts[:21], verts[21:]
@@ -516,7 +513,7 @@ class Ch01(Chapter):
             ctx.stroke()
             ctx.restore()
             stroke(ctx, line_pts(hx, hy - 15, hx - 40, hy - 95, 4), a, RED, 3)
-            draw_text(ctx, "0.7 × 骨1 + 0.3 × 骨2", "hand", 36, RED, hx - 40, hy - 125, alpha=a)
+            draw_text(ctx, "0.7 × 骨1 + 0.3 × 骨2", "hand", 36, RED, hx + 30, hy - 125, anchor="rm", alpha=a)
         if t >= k["bones"]:
             a = ease_out((t - k["bones"]) / 0.5)
             for (x0, y0), (x1, y1), col in [(sh, el, BLUE), (el, wr, ORANGE)]:
@@ -537,30 +534,36 @@ class Ch01(Chapter):
             draw_text(ctx, "蒙皮", "hand", 52, GREEN, 460, 95, scale=pop(t - k["skin"]))
         if t >= k["angles"]:
             a = ease_out((t - k["angles"]) / 0.4)
-            draw_text(ctx, f"θ = {math.degrees(th2):5.1f}°", "mono", 32, ORANGE, el[0] - 10, el[1] + 120, anchor="lm", alpha=a)
+            draw_text(ctx, f"θ = {math.degrees(th2):5.1f}°", "mono", 34, ORANGE, 500, 705, anchor="lm", alpha=a)
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(clamp01(arm_a))
         if t >= k["pipe"]:
+            draw_text(ctx, "引擎每一帧的流水线", "hand", 48, INK, 1260, 70, reveal=ease_out((t - k["pipe"] - 0.3) / 0.9))
             steps = [("p1", "① 播关键帧", INK), ("p2", "② 程序化层覆盖部分骨骼", ORANGE),
                      ("p34", "③ 蒙皮", INK), ("p34", "④ 渲染", INK)]
             for i, (key, txt, col) in enumerate(steps):
-                y = 90 + i * 115
+                y = 130 + i * 106
                 tin = k[key] + (0.5 if i == 3 else 0)
                 if t < tin:
+                    g = ease_out((t - k["pipe"] - 0.8 - 0.2 * i) / 0.4)
+                    if g > 0:
+                        stroke(ctx, rect_pts(960, y, 600, 88, 18), g, GREY, 3, alpha=0.4, dash=[14, 12])
                     continue
                 s = pop(t - tin)
                 hl = key == "p2"
-                card(ctx, 1000, y, 640, 88, col, (255, 236, 180) if hl else (255, 255, 255), s, seed=i * 9)
-                draw_text(ctx, txt, "hand", 42, col, 1320, y + 44, scale=s)
+                card(ctx, 960, y, 600, 88, col, (255, 236, 180) if hl else (255, 255, 255), s, seed=i * 9)
+                draw_text(ctx, txt, "hand", 42, col, 1260, y + 44, scale=s)
                 if i > 0:
-                    arrow(ctx, 1320, y - 26, 1320, y - 2, s, GREY, 3, seed=i, head=10)
+                    arrow(ctx, 1260, y - 24, 1260, y - 2, s, GREY, 3, seed=i, head=10)
         if t >= k["blend"]:
-            draw_text(ctx, "最终姿势 = 混合(关键帧, 程序化, w)", "hand", 38, ORANGE, 1320, 565,
+            draw_text(ctx, "最终姿势 = 混合(关键帧, 程序化, w)", "hand", 38, ORANGE, 1260, 590,
                       reveal=ease_out((t - k["blend"]) / 0.9))
         for i, key, txt in [(0, "ex1", "脚贴台阶"), (1, "ex2", "头转向目标"), (2, "ex3", "尾巴甩动")]:
             if t >= k[key]:
-                pill(ctx, 1100 + i * 215, 635, txt, ORANGE, pop(t - k[key]), size=32)
+                pill(ctx, 1060 + i * 200, 660, txt, ORANGE, pop(t - k[key]), size=32)
         if t >= k["meme"]:
             a = ease_out((t - k["meme"]) / 0.5)
-            hx, hy = 210, 760
+            hx, hy = 210, 790
             sway = 0.25 * math.sin((t - k["meme"]) * 5)
             ctx.save()
             ctx.translate(hx, hy + 50)
@@ -579,91 +582,117 @@ class Ch01(Chapter):
                 stroke(ctx, [(side * 40, -80), (side * 70 + 30 * lag, -30), (side * 60 + 50 * lag, 20)], a, (60, 40, 30), 7)
             ctx.restore()
             rich(ctx, [("摇头表情包 = ", "hand", 38, PURPLE), ("正弦 + 弹簧", "hand", 38, ORANGE),
-                       (" → 变形网格", "hand", 38, PURPLE)], 300, 770, anchor="l", alpha=a)
+                       (" → 变形网格", "hand", 38, PURPLE)], 300, 800, anchor="l", alpha=a)
             if t >= k["live2d"]:
-                draw_text(ctx, "（Live2D 把图片切碎拉扯）", "hand", 28, GREY, 1000, 770, anchor="lm",
+                draw_text(ctx, "（Live2D 把图片切碎拉扯）", "hand", 30, GREY, 1010, 802, anchor="lm",
                           alpha=ease_out((t - k["live2d"]) / 0.5))
         if t >= k["fishvine"]:
             a = ease_out((t - k["fishvine"]) / 0.5)
-            draw_image(ctx, self.spr["fish_orange"], 175 + 12 * math.sin(t * 3), 900, scale=0.9, alpha=a, nearest=True)
-            draw_image(ctx, self.spr["twig"], 250, 900, scale=0.9, alpha=a, nearest=True)
+            draw_image(ctx, self.spr["fish_orange"], 175 + 12 * math.sin(t * 3), 915, scale=0.9, alpha=a, nearest=True)
+            draw_image(ctx, self.spr["twig"], 250, 915, scale=0.9, alpha=a, nearest=True)
             rich(ctx, [("鱼群 · 藤蔓 = ", "hand", 38, GREEN), ("程序化", "hand", 38, ORANGE),
-                       (" → 直接改坐标、改结构", "hand", 38, GREEN)], 300, 900, anchor="l", alpha=a)
+                       (" → 直接改坐标、改结构", "hand", 38, GREEN)], 300, 915, anchor="l", alpha=a)
 
     # ----- 1.3 boundaries -----
     def draw_bound(self, ctx, t):
         k = self.k
         self.draw_board(ctx)
-        draw_text(ctx, "两个边界", "hand", 56, INK, 900, 80, scale=pop(t - k["bd_in"]))
+        draw_text(ctx, "两个边界", "hand", 60, INK, 830, 80, scale=pop(t - k["bd_in"]))
         if t >= k["bd1"]:
-            s = pop(t - k["bd1"])
-            card(ctx, 150, 170, 700, 560, BLUE, (234, 241, 252), s, seed=3)
+            s = pop_soft(t - k["bd1"])
+            card(ctx, 100, 170, 700, 560, BLUE, (234, 241, 252), s, seed=3)
             rich(ctx, [("程序化动画 ", "hand", 44, ORANGE), ("≠", "hand", 54, RED), (" 物理模拟", "hand", 44, BLUE)],
-                 500, 250, scale=s)
-            draw_text(ctx, "物理只是写规则的素材之一", "hand", 32, INK, 500, 330, alpha=ease_out((t - k["bd1"] - 0.6) / 0.5))
+                 450, 250, scale=s)
+            draw_text(ctx, "物理只是写规则的素材之一", "hand", 34, INK, 450, 330, alpha=ease_out((t - k["bd1"] - 0.6) / 0.5))
         if t >= k["bd1b"]:
             for i, (txt, col) in enumerate([("物理", BLUE), ("三角函数", ORANGE), ("几何约束", GREEN), ("语法规则", PURPLE)]):
-                pill(ctx, 340 + (i % 2) * 320, 450 + (i // 2) * 110, txt, col, pop(t - k["bd1b"] - 0.35 * i), size=38)
+                pill(ctx, 290 + (i % 2) * 320, 450 + (i // 2) * 110, txt, col, pop(t - k["bd1b"] - 0.35 * i), size=38)
         if t >= k["bd2"]:
-            s = pop(t - k["bd2"])
-            card(ctx, 950, 170, 700, 560, PURPLE, (243, 236, 250), s, seed=8)
+            s = pop_soft(t - k["bd2"])
+            card(ctx, 860, 170, 700, 560, PURPLE, (243, 236, 250), s, seed=8)
             rich(ctx, [("程序化动画 ", "hand", 44, ORANGE), ("≠", "hand", 54, RED), (" AI 动画", "hand", 44, PURPLE)],
-                 1300, 250, scale=s)
+                 1210, 250, scale=s)
         rows = [("bd2a", 400, "AI", "海量数据 → 训练 → f", PURPLE), ("bd2b", 560, "程序化", "工程师 → 亲手写 → f", ORANGE)]
         for key, y, who, flow, col in rows:
             if t >= k[key]:
                 a = ease_out((t - k[key]) / 0.5)
-                draw_text(ctx, who, "hand", 40, col, 1010, y, anchor="lm", alpha=a)
-                draw_text(ctx, flow, "hand", 36, INK, 1190, y, anchor="lm", reveal=ease_out((t - k[key]) / 1.0))
+                draw_text(ctx, who, "hand", 40, col, 915, y, anchor="lm", alpha=a)
+                draw_text(ctx, flow, "hand", 36, INK, 1090, y, anchor="lm", reveal=ease_out((t - k[key]) / 1.0))
 
-    # ----- 1.4 five branches -----
-    def draw_branches(self, ctx, t):
+    # ----- recap: three takeaways -----
+    def draw_recap(self, ctx, t):
         k = self.k
         self.draw_board(ctx)
-        draw_text(ctx, "五大分支", "hand", 60, INK, 300, 90, scale=pop(t - k["br_in"]))
-        if t >= k["stairs"]:
-            p = ease_out((t - k["stairs"]) / 1.4)
-            arrow(ctx, 90, 640, 1380, 100, p, RED, 6, seed=12, head=26)
-            draw_text(ctx, "由浅入深", "hand", 52, RED, 660, 330, rot=-0.4, alpha=ease_out((t - k["stairs"] - 0.8) / 0.5))
-        items = [("b1", "一阶", "外力", "蘑菇", BLUE), ("b2", "二阶", "节奏与约束", "毛毛虫", GREEN),
-                 ("b3", "三阶", "目标与运动学", "变色龙", ORANGE), ("b4", "四阶", "群体与涌现", "鱼群", PURPLE),
-                 ("b5", "五阶", "生长与拓扑", "藤蔓", (60, 140, 80))]
-        for i, (key, lv, kind, who, col) in enumerate(items):
+        draw_text(ctx, "这一期，记住三件事", "hand", 64, INK, 820, 88, reveal=ease_out((t - k["rc_in"] - 0.5) / 1.0))
+        stroke(ctx, jitter(line_pts(540, 134, 1100, 134), 21), ease_out((t - k["rc_three"]) / 0.6), ORANGE, 6)
+        rows = [("r1", "r1b", k["r2"] - 0.3, BLUE, (234, 241, 252)),
+                ("r2", "r2b", k["r3"] - 0.3, ORANGE, (253, 240, 228)),
+                ("r3", "r3b", k["r3b"] + 1.2, PURPLE, (243, 236, 250))]
+        for i, (key, key2, done, col, fill) in enumerate(rows):
             if t < k[key]:
                 continue
-            x, y = 110 + i * 310, 690 - i * 130
-            s = pop(t - k[key])
-            card(ctx, x, y, 290, 200, col, (255, 255, 255), s, seed=i * 5)
-            ctx.save()
-            ctx.translate(x + 145, y + 100)
-            ctx.scale(s, s)
-            ctx.translate(-x - 145, -y - 100)
-            draw_text(ctx, lv, "hand", 30, col, x + 22, y + 32, anchor="lm")
-            draw_text(ctx, kind, "hand", 30, INK, x + 268, y + 32, anchor="rm")
-            draw_text(ctx, who, "hand", 36, col, x + 145, y + 170)
-            self._branch_icon(ctx, i, x + 145, y + 105, t - k[key])
-            ctx.restore()
+            y = 175 + i * 240
+            s = pop_soft(t - k[key])
+            card(ctx, 150, y, 1340, 210, col, fill, s, seed=11 + i * 7)
+            a = ease_out((t - k[key] - 0.15) / 0.4)
+            ctx.set_source_rgba(*rgb(col, a))
+            ctx.arc(250, y + 105, 52 * min(1.0, s), 0, 2 * math.pi)
+            ctx.fill()
+            draw_text(ctx, str(i + 1), "hand", 64, (255, 255, 255), 250, y + 103, alpha=a)
+            a2 = ease_out((t - k[key2]) / 0.5)
+            if i == 0:
+                draw_text(ctx, "不存姿势，只存规则", "hand", 58, col, 345, y + 70, anchor="lm", alpha=a)
+                rich(ctx, [("x", "mono", 40, INK), ("t+1", "mono", 24, INK, 12), (" = f( x", "mono", 40, INK),
+                           ("t", "mono", 24, INK, 12), (", ", "mono", 40, INK), ("输入", "hand", 38, INK),
+                           (", Δt )", "mono", 40, INK), ("    每一帧现场算", "hand", 38, GREY)],
+                     345, y + 148, anchor="l", alpha=a2)
+            elif i == 1:
+                draw_text(ctx, "只管「动作数值从哪来」", "hand", 58, col, 345, y + 70, anchor="lm", alpha=a)
+                draw_text(ctx, "画面怎么变形 → 交给绑骨、变形网格这些下层", "hand", 38, INK, 345, y + 148,
+                          anchor="lm", alpha=a2)
+            else:
+                rich(ctx, [("≠", "hand", 64, RED), (" 物理模拟", "hand", 58, col), ("     ≠", "hand", 64, RED),
+                           (" AI 动画", "hand", 58, col)], 345, y + 70, anchor="l", alpha=a)
+                draw_text(ctx, "规则，是人亲手写出来的", "hand", 38, INK, 345, y + 148, anchor="lm", alpha=a2)
+            if t >= done:
+                cx, cy = 1400, y + 105
+                stroke(ctx, [(cx - 26, cy), (cx - 8, cy + 20), (cx + 28, cy - 24)], ease_out((t - done) / 0.35), GREEN, 10)
 
-    def _branch_icon(self, ctx, i, x, y, tt):
-        sp = self.spr
-        if i == 0:
-            draw_image(ctx, sp["mushroom"], x, y + 40, scale=0.85, rot=0.18 * math.sin(tt * 4) * math.exp(-0.3 * tt) + 0.03 * math.sin(tt * 2),
-                       anchor=(0.5, 0.97), nearest=True)
-        elif i == 1:
-            for j in range(5):
-                draw_image(ctx, sp["cat_seg"], x + 40 - j * 22, y + 8 * math.sin(tt * 5 - j * 0.8), scale=0.6, nearest=True)
-            draw_image(ctx, sp["cat_head"], x + 64, y + 8 * math.sin(tt * 5 + 0.8), scale=0.6, nearest=True)
-        elif i == 2:
-            draw_image(ctx, sp["chameleon"], x, y, scale=0.55, nearest=True)
-        elif i == 3:
-            for j in range(3):
-                draw_image(ctx, sp["fish_orange" if j != 1 else "fish_blue"], x - 50 + j * 45 + 10 * math.sin(tt * 2 + j),
-                           y + (j - 1) * 18, scale=0.5, nearest=True)
-        else:
-            g = clamp01(tt / 1.5)
-            draw_image(ctx, sp["twig"], x, y + 30, scale=0.4 + 0.5 * g, anchor=(0.5, 1), nearest=True)
-            if g >= 1:
-                draw_image(ctx, sp["bud"], x + 20, y - 30, scale=0.7, nearest=True)
+    # ----- teaser for episode 2 and end card -----
+    def draw_next(self, ctx, t):
+        k = self.k
+        self.world.draw(ctx, t, zoom=1.0)
+        if t >= k["nx_back"]:
+            pill(ctx, 880, 125, "下期预告", ORANGE, pop(t - k["nx_back"]), size=42)
+        if t >= k["nx_five"]:
+            draw_text(ctx, "五大分支", "hand", 124, BLUE, 880, 240, scale=pop(t - k["nx_five"]), stroke=8)
+        spots = [("n1", "① 蘑菇", 360, 735, BLUE), ("n2", "② 毛毛虫", 640, 455, GREEN),
+                 ("n3", "③ 变色龙", 1250, 665, ORANGE), ("n4", "④ 鱼群", 984, 955, PURPLE),
+                 ("n5", "⑤ 藤蔓", 1590, 245, (60, 140, 80))]
+        for key, label, x, y, col in spots:
+            if t >= k[key]:
+                pill(ctx, x, y, label, col, pop(t - k[key]), size=42)
+        if t >= k["nx_easy"]:
+            draw_text(ctx, "从最简单的开始，由浅入深", "hand", 44, INK, 880, 345,
+                      reveal=ease_out((t - k["nx_easy"]) / 0.9), stroke=5)
+        if t >= k["bye"]:
+            tb = t - k["bye"]
+            ctx.set_source_rgba(*rgb((252, 247, 232), 0.95 * ease_out(tb / 0.5)))
+            ctx.paint()
+            draw_text(ctx, "下期见！", "hand", 150, BLUE, 880, 300, scale=pop(tb - 0.15), stroke=8)
+            draw_text(ctx, "程序化动画 · 合集", "hand", 46, INK, 880, 450, alpha=ease_out((tb - 0.5) / 0.5))
+            s1, s2 = pop(tb - 0.8), pop(tb - 1.2)
+            card(ctx, 330, 540, 480, 170, GREEN, (229, 246, 235), s1, seed=4)
+            draw_text(ctx, "第 1 集", "hand", 34, GREEN, 570, 585, scale=s1)
+            draw_text(ctx, "它到底是什么", "hand", 46, INK, 570, 655, scale=s1)
+            if tb > 1.3:
+                stroke(ctx, [(735, 580), (750, 597), (780, 560)], ease_out((tb - 1.3) / 0.35), GREEN, 9)
+            arrow(ctx, 830, 625, 930, 625, ease_out((tb - 1.1) / 0.4), GREY, 6, seed=7, head=20)
+            if s2 > 0:
+                fill_round_rect(ctx, 936, 526, 508, 198, 26, (255, 226, 110), 0.55 * min(1.0, s2))
+            card(ctx, 950, 540, 480, 170, ORANGE, (255, 255, 255), s2, seed=9)
+            draw_text(ctx, "第 2 集 · 下期", "hand", 34, ORANGE, 1190, 585, scale=s2)
+            draw_text(ctx, "五大分支", "hand", 50, INK, 1190, 655, scale=s2)
 
 
 if __name__ == "__main__":

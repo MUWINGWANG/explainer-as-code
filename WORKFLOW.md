@@ -32,7 +32,10 @@
 ## 已锁定的风格参数
 
 - **配音**：`miyang/miyang-tts-v2`，音色「开朗姐姐」`zh_female_kailangjiejie_uranus_bigtts`，**语速 `speed=1.1`**。配置在 `pipeline/tts/voice.json`，`synth_lines.py` 默认读取它。
-- **讲解员**：Q 版初音，固定在右下角，主画面缩到 80% 留出位置。六个姿势（正面、看左、指左、思考、惊讶、开心）共用同一构图，按台词节点切换，画面哪里在动就转向哪里；闭嘴姿势按配音音量对口型并随机眨眼。原图在 `assets/teacher/presenter/`，抠图与面部定位见 `pilot/prep_presenter.py`，姿势时间表在 `render_pilot.py` 的 `Presenter.schedule`。
+- **讲解员**：Q 版初音，固定在右下角，位置和大小不变。六个姿势（正面、看左、指左、思考、惊讶、开心）共用同一构图，按台词节点切换，画面哪里在动就转向哪里；闭嘴姿势按配音音量对口型并随机眨眼。原图在 `assets/teacher/presenter/`，抠图与面部定位见 `pilot/prep_presenter.py`，姿势时间表写在各章的 `schedule()` 里。
+- **主画面与镜头**（`pipeline/render/engine.py` 的 `Chapter`）：白板默认按 88% 铺在讲解员左侧（样张时是 80%）；讲到哪一块就用 `look(t, x0, y0, x1, y1)` 把镜头推到那一块，最多再放大 1.3 倍，讲全局时用 `back(t)` 拉回。全程叠加「呼吸感」：幅度 1%、周期 9 秒的缓慢推拉（`Chapter.BREATH`）。像素世界场景用 `world.WORLD_CAM`。讲解员和字幕在屏幕坐标里，不随镜头动。
+- **排版安全区**：默认镜头下，白板坐标 `x > 1594 且 y > 594` 的区域会被讲解员挡住，内容以 `x ≈ 820` 为中轴摆放。
+- **合集结构**：第 1 集 = `chapters/ch01.py`（概念篇，结尾是三件事小结 + 下期预告 + 片尾卡）；第 2 集开场 = `chapters/ep02_open.py`（上期回顾 + 五大分支 + 引出蘑菇）。每集台词在同名 `_lines.json`，成片在 `build/<名字>/`。
 
 ## Git 协作习惯
 
