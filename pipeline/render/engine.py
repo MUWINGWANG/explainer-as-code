@@ -1,0 +1,813 @@
+"""Shared rendering engine: drawing helpers, timeline, presenter, audio mix and the chapter runner."""
+
+import argparse
+import functools
+import json
+import math
+import re
+import subprocess
+import wave
+from pathlib import Path
+
+import cairo
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+ROOT = Path(__file__).resolve().parents[2]
+W, H, FPS, SR = 1920, 1080, 30, 48000
+
+HANNOTATE = "/System/Library/AssetsV2/com_apple_MobileAsset_Font8/00bfc46ccb002b730e29def5116e0a571fb617d8.asset/AssetData/Hannotate.ttc"
+FONTS = {
+    "hand": (HANNOTATE, 2),
+    "sub": ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
+    "mono": ("/System/Library/Fonts/Menlo.ttc", 1),
+}
+
+INK = (45, 45, 52)
+BLUE = (43, 91, 168)
+ORANGE = (232, 131, 58)
+GREEN = (58, 157, 93)
+RED = (217, 72, 59)
+PAPER = (250, 248, 242)
+GRIDC = (226, 231, 238)
+
+
+def rgb(c, a=1.0):
+    return (c[0] / 255, c[1] / 255, c[2] / 255, a)
+
+
+def clamp01(x):
+    return 0.0 if x < 0 else 1.0 if x > 1 else x
+
+
+def ease_out(x):
+    x = clamp01(x)
+    return 1 - (1 - x) ** 3
+
+
+def ease_io(x):
+    x = clamp01(x)
+    return x * x * (3 - 2 * x)
+
+
+def pop(t, dur=0.6):
+    """Damped-spring scale for pop-ins: 0 before t=0, overshoots, settles to 1."""
+    if t <= 0:
+        return 0.0
+    return 1 - math.exp(-7 * t) * math.cos(14 * t)
+
+
+class Noise1D:
+    def __init__(self, seed):
+        self.g = np.random.default_rng(seed).uniform(-1, 1, 1024)
+
+    def __call__(self, x):
+        i = math.floor(x)
+        f = x - i
+        u = f * f * (3 - 2 * f)
+        a = self.g[i % 1024] * f
+        b = self.g[(i + 1) % 1024] * (f - 1)
+        return 2 * (a + (b - a) * u)
+
+
+# ---------- images and text ----------
+
+def pil_to_surface(img):
+    img = img.convert("RGBA")
+    a = np.asarray(img).astype(np.float32)
+    al = a[..., 3:4] / 255
+    rgbp = a[..., :3] * al
+    h, w = a.shape[:2]
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    surf.flush()
+    d = np.ndarray((h, surf.get_stride() // 4, 4), np.uint8, surf.get_data())
+    d[:, :w, 0] = rgbp[..., 2]
+    d[:, :w, 1] = rgbp[..., 1]
+    d[:, :w, 2] = rgbp[..., 0]
+    d[:, :w, 3] = a[..., 3]
+    surf.mark_dirty()
+    return surf
+
+
+@functools.lru_cache(maxsize=None)
+def font(key, size):
+    path, idx = FONTS[key]
+    return ImageFont.truetype(path, size, index=idx)
+
+
+@functools.lru_cache(maxsize=None)
+def text_surface(txt, key, size, color, stroke=0, stroke_color=(255, 255, 255)):
+    f = font(key, size)
+    asc, desc = f.getmetrics()
+    l, _, r, _ = f.getbbox(txt, stroke_width=stroke)
+    pad = 6 + stroke
+    img = Image.new("RGBA", (r - l + 2 * pad, asc + desc + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(img).text((pad - l, pad), txt, font=f, fill=color + (255,),
+                             stroke_width=stroke, stroke_fill=stroke_color + (255,))
+    return pil_to_surface(img)
+
+
+def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1.0,
+              scale=1.0, rot=0.0, stroke=0):
+    if alpha <= 0 or reveal <= 0 or scale <= 0:
+        return
+    s = text_surface(txt, key, size, tuple(color), stroke)
+    w, h = s.get_width(), s.get_height()
+    ox = {"l": 0, "m": w / 2, "r": w}[anchor[0]]
+    oy = {"t": 0, "m": h / 2, "b": h}[anchor[1]]
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(rot)
+    ctx.scale(scale, scale)
+    ctx.translate(-ox, -oy)
+    ctx.rectangle(0, 0, w * clamp01(reveal), h)
+    ctx.clip()
+    ctx.set_source_surface(s, 0, 0)
+    ctx.paint_with_alpha(alpha)
+    ctx.restore()
+
+
+def text_size(txt, key, size):
+    s = text_surface(txt, key, size, INK)
+    return s.get_width(), s.get_height()
+
+
+def draw_image(ctx, surf, x, y, scale=1.0, rot=0.0, anchor=(0.5, 0.5), alpha=1.0, nearest=False):
+    w, h = surf.get_width(), surf.get_height()
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(rot)
+    ctx.scale(scale, scale)
+    ctx.translate(-w * anchor[0], -h * anchor[1])
+    ctx.set_source_surface(surf, 0, 0)
+    ctx.get_source().set_filter(cairo.FILTER_NEAREST if nearest else cairo.FILTER_GOOD)
+    ctx.paint_with_alpha(alpha)
+    ctx.restore()
+
+
+# ---------- hand-drawn strokes ----------
+
+def jitter(pts, seed, amp=1.6):
+    n = Noise1D(seed)
+    m = Noise1D(seed + 99)
+    out = []
+    for i, (x, y) in enumerate(pts):
+        out.append((x + amp * n(i * 0.15), y + amp * m(i * 0.15)))
+    return out
+
+
+def partial(pts, p):
+    if p >= 1:
+        return pts
+    seg = [math.dist(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+    total = sum(seg)
+    target = total * clamp01(p)
+    out = [pts[0]]
+    acc = 0.0
+    for i, s in enumerate(seg):
+        if acc + s >= target:
+            f = (target - acc) / s if s else 0
+            x0, y0 = pts[i]
+            x1, y1 = pts[i + 1]
+            out.append((x0 + (x1 - x0) * f, y0 + (y1 - y0) * f))
+            return out
+        out.append(pts[i + 1])
+        acc += s
+    return out
+
+
+def stroke(ctx, pts, p, color, width=5, alpha=1.0, dash=None):
+    if p <= 0:
+        return
+    q = partial(pts, p)
+    if len(q) < 2:
+        return
+    ctx.save()
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    ctx.set_line_width(width)
+    ctx.set_source_rgba(*rgb(color, alpha))
+    if dash:
+        ctx.set_dash(dash)
+    ctx.move_to(*q[0])
+    for pt in q[1:]:
+        ctx.line_to(*pt)
+    ctx.stroke()
+    ctx.restore()
+
+
+def line_pts(x0, y0, x1, y1, n=24):
+    return [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1)]
+
+
+def rect_pts(x, y, w, h, r=18):
+    pts = []
+    corners = [(x + w - r, y + r, -90), (x + w - r, y + h - r, 0), (x + r, y + h - r, 90), (x + r, y + r, 180)]
+    pts += line_pts(x + r, y, x + w - r, y)[:-1]
+    for i, (cx, cy, a0) in enumerate(corners):
+        for k in range(7):
+            a = math.radians(a0 + 90 * k / 6)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+        nxt = [(x + w, y + r, x + w, y + h - r), (x + w - r, y + h, x + r, y + h),
+               (x, y + h - r, x, y + r), None][i]
+        if nxt:
+            pts += line_pts(*nxt)[1:-1]
+    pts.append((x + r + 6, y - 2))
+    return pts
+
+
+def ellipse_pts(cx, cy, rx, ry, a0=-100, turns=1.08, n=90):
+    return [(cx + rx * math.cos(math.radians(a0 + 360 * turns * i / n)),
+             cy + ry * math.sin(math.radians(a0 + 360 * turns * i / n))) for i in range(n + 1)]
+
+
+def arrow(ctx, x0, y0, x1, y1, p, color, width=5, seed=0, head=18):
+    pts = jitter(line_pts(x0, y0, x1, y1), seed, 1.2)
+    stroke(ctx, pts, p, color, width)
+    if p > 0.85:
+        hp = clamp01((p - 0.85) / 0.15)
+        a = math.atan2(y1 - y0, x1 - x0)
+        for da in (2.6, -2.6):
+            ex, ey = x1 + head * math.cos(a + da), y1 + head * math.sin(a + da)
+            stroke(ctx, line_pts(x1, y1, ex, ey, 4), hp, color, width)
+
+
+def fill_round_rect(ctx, x, y, w, h, r, color, alpha=1.0):
+    ctx.save()
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    ctx.close_path()
+    ctx.set_source_rgba(*rgb(color, alpha))
+    ctx.fill()
+    ctx.restore()
+
+
+# ---------- timeline ----------
+
+class Timeline:
+    LEAD, GAP, TRANS, TAIL = 0.7, 0.45, 1.0, 2.2
+
+    def __init__(self, audio_dir):
+        self.lines = json.loads((Path(audio_dir) / "timeline.json").read_text(encoding="utf-8"))
+        t = self.LEAD
+        self.start = {}
+        self.switch = []
+        for i, ln in enumerate(self.lines):
+            self.start[ln["id"]] = t
+            t += ln["duration"] + self.GAP
+            nxt = self.lines[i + 1] if i + 1 < len(self.lines) else None
+            if nxt and nxt["scene"] != ln["scene"]:
+                self.switch.append((t - self.GAP + 0.15, ln["scene"], nxt["scene"]))
+                t += self.TRANS
+        self.total = t + self.TAIL
+        self.by_id = {ln["id"]: ln for ln in self.lines}
+
+    def cue(self, lid, key, frac=0.0):
+        ln = self.by_id[lid]
+        text = ln["text"]
+        idx = text.index(key) + frac * len(key)
+        return self.start[lid] + ln["duration"] * idx / len(text)
+
+    def end(self, lid):
+        return self.start[lid] + self.by_id[lid]["duration"]
+
+    def subtitles(self):
+        out = []
+        for ln in self.lines:
+            text = ln["text"]
+            parts = [p for p in re.split(r"(?<=[。！？；])", text) if p]
+            chunks = []
+            for p in parts:
+                if len(p) > 24:
+                    sub = [s for s in re.split(r"(?<=，)", p) if s]
+                    buf = ""
+                    for s in sub:
+                        if buf and len(buf) + len(s) > 24:
+                            chunks.append(buf)
+                            buf = s
+                        else:
+                            buf += s
+                    if buf:
+                        chunks.append(buf)
+                else:
+                    chunks.append(p)
+            pos = 0
+            for c in chunks:
+                a = self.start[ln["id"]] + ln["duration"] * pos / len(text)
+                pos += len(c)
+                b = self.start[ln["id"]] + ln["duration"] * pos / len(text)
+                out.append((a, b, c.strip("，。；")))
+        return out
+
+
+# ---------- simulations ----------
+
+def sim_mushroom_sway(total):
+    n = int(total * FPS) + 2
+    wind = Noise1D(7)
+    w0, zeta = 2 * math.pi * 1.1, 0.14
+    th, om = 0.0, 0.0
+    out = np.zeros(n)
+    sub = 8
+    dt = 1 / FPS / sub
+    for i in range(n):
+        for k in range(sub):
+            t = (i * sub + k) * dt
+            torque = 22 * (wind(t * 0.6) + 0.35)
+            acc = -w0 * w0 * th - 2 * zeta * w0 * om + torque
+            om += acc * dt
+            th += om * dt
+        out[i] = th
+    return out
+
+
+def euler_explicit(r0, dt, steps):
+    x, v = r0, 0.0
+    pts = [(x, v)]
+    for _ in range(steps):
+        x, v = x + v * dt, v - x * dt
+        pts.append((x, v))
+    return pts
+
+
+def euler_semi(r0, dt, steps):
+    x, v = r0, 0.0
+    pts = [(x, v)]
+    for _ in range(steps):
+        v = v - x * dt
+        x = x + v * dt
+        pts.append((x, v))
+    return pts
+
+
+
+# ---------- teacher ----------
+
+def sticker(img, outline=7, pad=24):
+    img = img.convert("RGBA")
+    w, h = img.size
+    canvas = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
+    a = Image.new("L", canvas.size, 0)
+    a.paste(img.getchannel("A"), (pad, pad))
+    grown = a.filter(ImageFilter.MaxFilter(2 * outline + 1)).filter(ImageFilter.GaussianBlur(1))
+    shadow = grown.filter(ImageFilter.GaussianBlur(8)).point(lambda v: v * 0.22)
+    sh = Image.new("RGBA", canvas.size, (30, 40, 60, 0))
+    sh.putalpha(shadow)
+    canvas = Image.alpha_composite(canvas, sh.transform(canvas.size, Image.AFFINE, (1, 0, -5, 0, 1, -8)))
+    white = Image.new("RGBA", canvas.size, (255, 255, 255, 0))
+    white.putalpha(grown)
+    canvas = Image.alpha_composite(canvas, white)
+    canvas.alpha_composite(img, (pad, pad))
+    arr = np.asarray(img.getchannel("A"))
+    xs = np.nonzero(arr[-8:].max(axis=0) > 128)[0]
+    body_x = (xs.min() + xs.max()) / 2 if len(xs) else w / 2
+    return canvas, ((pad + body_x) / canvas.width, (pad + h) / canvas.height), h
+
+
+def star(ctx, x, y, r, color, alpha=1.0):
+    if r <= 0 or alpha <= 0:
+        return
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.move_to(0, -r)
+    for i in range(1, 8):
+        a = -math.pi / 2 + i * math.pi / 4
+        rr = r if i % 2 == 0 else r * 0.32
+        ctx.line_to(rr * math.cos(a), rr * math.sin(a))
+    ctx.close_path()
+    ctx.set_source_rgba(1, 1, 1, alpha)
+    ctx.set_line_width(5)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    ctx.stroke_preserve()
+    ctx.set_source_rgba(*rgb(color, alpha))
+    ctx.fill()
+    ctx.restore()
+
+
+class Presenter:
+    """Fixed bottom-right presenter: pose follows the action, lips follow the voice."""
+
+    X, SCALE, PAD = 1662, 0.66, 24
+    T_IN = 0.35
+    FADE = 0.16
+
+    def __init__(self, tl, schedule, entrance=True):
+        d = ROOT / "assets/pilot/presenter"
+        meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+        self.skin = tuple(meta["skin"])
+        self.poses = {}
+        for name, info in meta["poses"].items():
+            canvas, _, _ = sticker(Image.open(d / f"{name}.png"), outline=0, pad=self.PAD)
+            blink = None
+            if info.get("blink"):
+                b = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+                b.alpha_composite(Image.open(d / f"{name}_blink.png"), (self.PAD, self.PAD))
+                blink = pil_to_surface(b)
+            self.poses[name] = dict(surf=pil_to_surface(canvas), blink=blink, bottom=info["bottom"],
+                                    mouth=info.get("mouth"), mouth_w=info.get("mouth_w", 48))
+        self.open = self._envelope(tl)
+        rng = np.random.default_rng(5)
+        self.blinks = []
+        t = 2.0
+        while t < tl.total:
+            self.blinks.append(t)
+            t += rng.uniform(2.5, 5.0)
+        self.schedule = sorted([(0.0, "front")] + list(schedule))
+        self.entrance = entrance
+        if not entrance:
+            self.T_IN = -10.0
+
+    def events(self):
+        ev = [(self.T_IN, "pop", 0.5), (self.T_IN + 0.05, "ding", 0.25)] if self.entrance else []
+        for t, pose in self.schedule:
+            if pose == "surprised":
+                ev.append((t, "boing", 0.3))
+            elif pose == "happy":
+                ev.append((t, "ding", 0.2))
+        return ev
+
+    @staticmethod
+    def _envelope(tl):
+        n = int(tl.total * FPS) + 2
+        raw = np.zeros(n)
+        hop = SR // FPS
+        for ln in tl.lines:
+            with wave.open(ln["wav"]) as w:
+                data = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float64) / 32768
+            frames = len(data) // hop
+            rms = np.sqrt(np.mean(data[: frames * hop].reshape(frames, hop) ** 2, axis=1))
+            ref = np.percentile(rms[rms > 0.005], 90) if np.any(rms > 0.005) else 1.0
+            level = np.clip((rms / ref - 0.12) / 0.8, 0, 1) ** 0.75
+            s = int(round(tl.start[ln["id"]] * FPS))
+            e = min(n, s + frames)
+            raw[s:e] = level[: e - s]
+        out = np.zeros(n)
+        v = 0.0
+        for i, x in enumerate(raw):
+            v += (x - v) * (0.75 if x > v else 0.45)
+            out[i] = v
+        return out
+
+    def _to_screen(self, pose, px, py, s):
+        return self.X + (px - 432) * s, H + (py - self.poses[pose]["bottom"]) * s
+
+    def _draw_mouth(self, ctx, pose, o):
+        p = self.poses[pose]
+        mx, my = p["mouth"]
+        mx += self.PAD
+        my += self.PAD
+        k = max(0.55, min(1.0, p["mouth_w"] / 48))
+        ctx.save()
+        ctx.set_source_rgba(*rgb(self.skin))
+        ctx.save()
+        ctx.translate(mx, my + 1)
+        ctx.scale(36 * k + 2, 15)
+        ctx.arc(0, 0, 1, 0, 2 * math.pi)
+        ctx.restore()
+        ctx.fill()
+        w = (30 + 16 * o) * k
+        h = 6 + 42 * o
+        top = my - 4
+        ctx.new_path()
+        ctx.move_to(mx - w / 2, top)
+        ctx.curve_to(mx - w / 4, top - 3, mx + w / 4, top - 3, mx + w / 2, top)
+        ctx.curve_to(mx + w / 2, top + h * 0.9, mx - w / 2, top + h * 0.9, mx - w / 2, top)
+        ctx.close_path()
+        path = ctx.copy_path()
+        ctx.set_source_rgba(*rgb((128, 42, 52)))
+        ctx.fill()
+        if h > 14:
+            ctx.append_path(path)
+            ctx.clip()
+            ctx.set_source_rgba(*rgb((236, 128, 138)))
+            ctx.save()
+            ctx.translate(mx, top + h * 0.78)
+            ctx.scale(w * 0.32, h * 0.32)
+            ctx.arc(0, 0, 1, 0, 2 * math.pi)
+            ctx.restore()
+            ctx.fill()
+            ctx.reset_clip()
+        ctx.append_path(path)
+        ctx.set_source_rgba(*rgb((70, 32, 34)))
+        ctx.set_line_width(3.2)
+        ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+        ctx.stroke()
+        ctx.restore()
+
+    def _draw_pose(self, ctx, t, pose, s, alpha, live):
+        p = self.poses[pose]
+        ctx.save()
+        ctx.translate(self.X, H)
+        ctx.scale(s, s)
+        ctx.translate(-(432 + self.PAD), -(p["bottom"] + self.PAD))
+        ctx.push_group()
+        ctx.set_source_surface(p["surf"], 0, 0)
+        ctx.get_source().set_filter(cairo.FILTER_BEST)
+        ctx.paint()
+        if live and p["blink"] is not None and any(0 <= t - b < 0.13 for b in self.blinks):
+            ctx.set_source_surface(p["blink"], 0, 0)
+            ctx.get_source().set_filter(cairo.FILTER_BEST)
+            ctx.paint()
+        if live and p["mouth"] is not None:
+            o = float(self.open[min(int(t * FPS), len(self.open) - 1)])
+            if o > 0.06:
+                self._draw_mouth(ctx, pose, o)
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(alpha)
+        ctx.restore()
+
+    def _entrance_fx(self, ctx, te):
+        cx, cy = self.X, H - 330
+        if te < 0.6:
+            r = 60 + 420 * ease_out(te / 0.6)
+            ctx.save()
+            ctx.set_source_rgba(1, 1, 1, 0.9 * (1 - te / 0.6))
+            ctx.set_line_width(18 * (1 - te / 0.6) + 2)
+            ctx.arc(cx, cy, r, 0, 2 * math.pi)
+            ctx.stroke()
+            ctx.restore()
+        if te < 0.9:
+            for i in range(10):
+                a = i * 2 * math.pi / 10 + 0.3
+                d = 230 + 260 * ease_out(te / 0.9)
+                x, y = cx + d * math.cos(a), cy + d * math.sin(a) * 0.8
+                col = [BLUE, ORANGE, GREEN, (240, 120, 170)][i % 4]
+                star(ctx, x, y, 22 * (1 - 0.5 * te), col, 1 - te / 0.9)
+
+    def _decor(self, ctx, pose, dt, s):
+        if pose == "surprised" and dt < 1.6:
+            x, y = self._to_screen(pose, 20, 120, s)
+            draw_text(ctx, "!", "hand", 110, RED, x, y, rot=-0.2, scale=pop(dt), stroke=7)
+        elif pose == "think":
+            x, y = self._to_screen(pose, 20, 130, s)
+            draw_text(ctx, "?", "hand", 100, BLUE, x, y - 8 * math.sin(dt * 3), rot=-0.15, scale=pop(dt), stroke=7)
+        elif pose == "happy" and dt < 1.8:
+            for i, (px, py) in enumerate([(90, 330), (150, 130), (790, 300)]):
+                x, y = self._to_screen(pose, px, py, s)
+                tw = 0.7 + 0.3 * math.sin(dt * 9 + i * 2)
+                star(ctx, x, y, 26 * pop(dt - 0.1 * i) * tw, (255, 190, 50), 1 - clamp01((dt - 1.3) / 0.5))
+
+    def draw(self, ctx, t):
+        te = t - self.T_IN
+        if te < 0:
+            return
+        enter = pop(te * 1.15)
+        idx = max(i for i, (t0, _) in enumerate(self.schedule) if t0 <= t)
+        t0, pose = self.schedule[idx]
+        dt = t - t0
+        prev = self.schedule[idx - 1][1] if idx > 0 else pose
+        bump = 1 + 0.045 * math.exp(-9 * dt) * math.sin(16 * dt) if prev != pose else 1.0
+        s = self.SCALE * enter * bump
+        self._entrance_fx(ctx, te)
+        if prev != pose and dt < self.FADE:
+            f = dt / self.FADE
+            self._draw_pose(ctx, t, prev, s, 1 - f, False)
+            self._draw_pose(ctx, t, pose, s, f, False)
+        else:
+            self._draw_pose(ctx, t, pose, s, min(1.0, te / 0.08), True)
+        self._decor(ctx, pose, dt, s)
+
+
+# ---------- audio ----------
+
+def sfx(name):
+    rng = np.random.default_rng(abs(hash(name)) % 2**32)
+    def env(n, attack, decay):
+        t = np.arange(n) / SR
+        return np.minimum(1, t / max(attack, 1e-4)) * np.exp(-t * decay)
+    if name in ("whoosh", "whoosh_s"):
+        d = 0.75 if name == "whoosh" else 0.45
+        n = int(d * SR)
+        noise = rng.normal(0, 1, n)
+        t = np.arange(n) / SR
+        out = np.zeros(n)
+        y = 0.0
+        for i in range(n):
+            a = 0.02 + 0.25 * math.sin(math.pi * t[i] / d) ** 2
+            y += a * (noise[i] - y)
+            out[i] = y
+        return out * np.sin(np.pi * t / d) ** 2 * 2.5
+    if name == "pop":
+        n = int(0.09 * SR)
+        t = np.arange(n) / SR
+        f = 500 + 900 * t / 0.09
+        return np.sin(2 * np.pi * np.cumsum(f) / SR) * env(n, 0.003, 40)
+    if name == "tick":
+        n = int(0.05 * SR)
+        return rng.normal(0, 1, n) * env(n, 0.001, 120) * 0.6
+    if name == "pen":
+        n = int(0.45 * SR)
+        x = rng.normal(0, 1, n)
+        x = np.diff(x, prepend=0)
+        t = np.arange(n) / SR
+        bumps = 0.5 + 0.5 * np.abs(np.sin(2 * np.pi * 7 * t))
+        return x * bumps * np.sin(np.pi * t / 0.45) * 0.25
+    if name == "boing":
+        n = int(0.6 * SR)
+        t = np.arange(n) / SR
+        f = 220 + 60 * np.sin(2 * np.pi * 9 * t) * np.exp(-3 * t)
+        return np.sin(2 * np.pi * np.cumsum(f) / SR) * env(n, 0.005, 5)
+    if name == "boom":
+        n = int(1.0 * SR)
+        t = np.arange(n) / SR
+        noise = rng.normal(0, 1, n)
+        k = np.ones(40) / 40
+        low = np.convolve(noise, k, mode="same") * 4
+        return (low * env(n, 0.002, 6) + np.sin(2 * np.pi * 55 * t) * env(n, 0.002, 4)) * 0.9
+    if name == "slurp":
+        n = int(0.22 * SR)
+        t = np.arange(n) / SR
+        f = 250 + 1300 * (t / 0.22) ** 1.5
+        return np.sin(2 * np.pi * np.cumsum(f) / SR) * np.sin(np.pi * t / 0.22) * 0.8
+    if name == "ding":
+        n = int(1.4 * SR)
+        t = np.arange(n) / SR
+        return (np.sin(2 * np.pi * 1318 * t) + 0.5 * np.sin(2 * np.pi * 1976 * t)) * env(n, 0.002, 3.5) * 0.6
+    raise KeyError(name)
+
+
+def bgm(total):
+    n = int(total * SR)
+    out = np.zeros(n)
+    beat = 60 / 100
+    chords = [[261.6, 329.6, 392.0], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6], [196.0, 246.9, 293.7]]
+    note_n = int(beat / 2 * SR * 1.8)
+    tt = np.arange(note_n) / SR
+    i = 0
+    t = 0.0
+    while t < total:
+        ch = chords[int(t / (beat * 8)) % 4]
+        f = ch[i % 3] * (2 if (i // 3) % 2 else 1)
+        tone = (np.sin(2 * np.pi * f * tt) + 0.3 * np.sin(4 * np.pi * f * tt)) * np.exp(-tt * 6)
+        s = int(t * SR)
+        e = min(n, s + note_n)
+        out[s:e] += tone[: e - s] * 0.5
+        i += 1
+        t += beat / 2
+    return out
+
+
+def mix_audio(tl, events, path):
+    n = int(tl.total * SR) + SR
+    voice = np.zeros(n)
+    speaking = np.zeros(n)
+    for ln in tl.lines:
+        with wave.open(ln["wav"]) as w:
+            data = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float64) / 32768
+        rms = np.sqrt(np.mean(data ** 2)) + 1e-9
+        data *= 0.12 / rms
+        s = int(tl.start[ln["id"]] * SR)
+        voice[s:s + len(data)] += data
+        speaking[s:s + len(data)] = 1
+    duck = np.convolve(speaking, np.ones(SR // 5) / (SR // 5), mode="same")
+    music = bgm(tl.total + 1)[:n] * 0.06 * (1 - 0.55 * duck)
+    fade = np.minimum(1, (tl.total + 1 - np.arange(n) / SR) / 2.0).clip(0, 1)
+    music *= fade
+    fx = np.zeros(n)
+    cache = {}
+    for t, name, g in events:
+        if name not in cache:
+            s = sfx(name)
+            cache[name] = s / (np.max(np.abs(s)) + 1e-9)
+        s = cache[name]
+        i = int(t * SR)
+        e = min(n, i + len(s))
+        if 0 <= i < n:
+            fx[i:e] += s[: e - i] * g * 0.35
+    mixed = voice + music + fx
+    peak = np.max(np.abs(mixed))
+    if peak > 0.98:
+        mixed *= 0.98 / peak
+    pcm = (mixed * 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(pcm.tobytes())
+
+
+
+# ---------- chapter base and runner ----------
+
+class Chapter:
+    """Subclasses set SCENES (scene name -> method name) and fill cues, events and presenter schedule."""
+
+    SCENES: dict = {}
+    STAGE = (20, 20, 0.8)
+
+    def __init__(self, tl):
+        self.tl = tl
+        self.stage = self.STAGE
+        self.subs = tl.subtitles()
+        self.events = []
+        for t, _, _ in tl.switch:
+            self.events.append((t, "whoosh", 0.55))
+        self.setup()
+        self.teacher = Presenter(tl, self.schedule(), entrance=self.entrance())
+        self.events += self.teacher.events()
+
+    def setup(self):
+        pass
+
+    def schedule(self):
+        return []
+
+    def entrance(self):
+        return True
+
+    def cue(self, lid, key, frac=0.0):
+        return self.tl.cue(lid, key, frac)
+
+    def draw_board(self, ctx):
+        ctx.set_source_rgba(*rgb(PAPER))
+        ctx.paint()
+        ctx.set_source_rgba(*rgb(GRIDC))
+        ctx.set_line_width(1.2)
+        for x in range(-96, int(W * 1.4), 48):
+            ctx.move_to(x + 0.5, -96)
+            ctx.line_to(x + 0.5, H * 1.4)
+        for y in range(-96, int(H * 1.4), 48):
+            ctx.move_to(-96, y + 0.5)
+            ctx.line_to(W * 1.4, y + 0.5)
+        ctx.stroke()
+
+    def scene_at(self, t):
+        scenes = {k: getattr(self, v) for k, v in self.SCENES.items()}
+        cur = self.tl.lines[0]["scene"]
+        span = W / self.stage[2]
+        for ts, a, b in self.tl.switch:
+            if t < ts:
+                return [(scenes[cur], 0.0)]
+            if t < ts + 0.9:
+                e = ease_io((t - ts) / 0.9)
+                return [(scenes[a], -span * e), (scenes[b], span * (1 - e))]
+            cur = b
+        return [(scenes[cur], 0.0)]
+
+    def draw_subtitle(self, ctx, t):
+        x0, _, s = self.stage
+        cx, cy = x0 + s * 960, 1000
+        for a, b, txt in self.subs:
+            if a <= t < b:
+                tw, th = text_size(txt, "sub", 42)
+                fill_round_rect(ctx, cx - tw / 2 - 18, cy - th / 2 - 4, tw + 36, th + 8, 14, (20, 20, 30), 0.6)
+                draw_text(ctx, txt, "sub", 42, (255, 255, 255), cx, cy)
+                return
+
+    def frame(self, t):
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+        ctx = cairo.Context(surf)
+        x0, y0, s = self.stage
+        for fn, dx in self.scene_at(t):
+            ctx.save()
+            ctx.translate(x0, y0)
+            ctx.scale(s, s)
+            ctx.translate(dx, 0)
+            ctx.rectangle(-x0 / s, -y0 / s, W / s, H / s)
+            ctx.clip()
+            fn(ctx, t)
+            ctx.restore()
+        self.teacher.draw(ctx, t)
+        self.draw_subtitle(ctx, t)
+        surf.flush()
+        return surf
+
+
+def run(chapter_cls, name):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stills")
+    ap.add_argument("--out", default=f"build/{name}/{name}.mp4")
+    args = ap.parse_args()
+    tl = Timeline(ROOT / f"build/{name}/audio")
+    ch = chapter_cls(tl)
+    out = ROOT / args.out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if args.stills:
+        sdir = out.parent / "stills"
+        sdir.mkdir(exist_ok=True)
+        for f in sdir.glob("*.png"):
+            f.unlink()
+        for s in args.stills.split(","):
+            t = float(s)
+            ch.frame(t).write_to_png(str(sdir / f"{t:06.1f}.png"))
+        print("total", round(tl.total, 2))
+        return
+    wav = out.with_suffix(".wav")
+    mix_audio(tl, ch.events, wav)
+    nframes = int(tl.total * FPS)
+    proc = subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS),
+         "-i", "-", "-i", str(wav), "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)],
+        stdin=subprocess.PIPE,
+    )
+    for i in range(nframes):
+        proc.stdin.write(bytes(ch.frame(i / FPS).get_data()))
+        if i % 600 == 0:
+            print(f"frame {i}/{nframes}", flush=True)
+    proc.stdin.close()
+    proc.wait()
+    print("wrote", out, round(tl.total, 1), "s")
