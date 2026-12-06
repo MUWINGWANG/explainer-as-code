@@ -42,7 +42,7 @@ chapters/<名字>.py（画面代码）──► 逐帧绘制（pycairo + Pillow�
 
 - **画面跟着声音走。** 先有配音，再有画面。每个动作的时间都从「台词里的某个词」折算出来，改了台词，画面自动跟着挪。
 - **没有音频素材依赖。** 背景音乐和音效是代码合成的，图表是代码画的。
-- **每一步都能检查。** 台词有检查脚本，版面靠抽帧看图，成片有验收脚本。
+- **每一步都能检查。** 台词有检查脚本，版面有规划方法（锚点网格加版式库）和 `lint.py`，再加抽帧看图，成片有验收脚本。
 
 ## 快速开始
 
@@ -72,6 +72,7 @@ cp .env.example .env        # 然后编辑 .env，填上语音合成接口的地
 |---|---|
 | 从文案到成片，每一步做什么、怎么算通过 | [`WORKFLOW.md`](WORKFLOW.md) |
 | 字号、间距、配色、镜头、声音、讲解员、封面的具体数值 | [`docs/STYLE.md`](docs/STYLE.md) |
+| 一页怎么分区、用什么版式、怎么查版面 | [`docs/LAYOUT.md`](docs/LAYOUT.md) |
 | 怎么写一集的画面代码，引擎有哪些函数 | [`docs/CHAPTER_GUIDE.md`](docs/CHAPTER_GUIDE.md) |
 | 出了问题怎么办，哪些坑别踩 | [`docs/PITFALLS.md`](docs/PITFALLS.md) |
 | 文案怎么写才不像 AI 写的 | [`skills/explainer-writer/SKILL.md`](skills/explainer-writer/SKILL.md) |
@@ -130,10 +131,15 @@ Python（pycairo、Pillow、numpy、fontTools）、ffmpeg、一个 OpenAI 兼容
 ## 接下来
 
 - [ ] 第 2 集按现行版面重排并定稿
+- [ ] 用 `docs/LAYOUT.md` 的规划方法和 `lint.py` 从头写完一集，验证它真的能避免版面问题（目前只在第 1 集和模板上验证过）
 - [ ] 第 3 到 6 集
 - [ ] 去掉对 macOS 绝对字体路径的依赖，让 Linux 也能跑
 - [ ] 把「引擎」和「《程序化动画》这个作品」拆成两个目录，让引擎能被别的选题直接复用
 - [ ] 换一个角色、做一个完全不同选题的示例集，验证流程文档真的够用
+
+## 致谢和参考
+
+- 版面规划的「命名网格、不写裸坐标、渲染后看图再修」来自 [Code2Video](https://github.com/showlab/Code2Video)（MIT，论文 [arXiv 2510.01174](https://arxiv.org/abs/2510.01174)）。只借了做法，没有拷代码。看过但没有合进来的项目和原因见 [`docs/LAYOUT.md`](docs/LAYOUT.md) 第 7 节。
 
 ## 许可
 

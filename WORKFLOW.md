@@ -19,8 +19,8 @@
 | 2 | 写文案 | `script.md` | 人逐段审 |
 | 3 | 把旁白拆成台词文件 | `chapters/<名字>_lines.json` | `check_lines.py` |
 | 4 | 合成配音 | `build/<名字>/audio/*.wav`、`timeline.json` | 人听一句样本 |
-| 5 | 写画面代码 | `chapters/<名字>.py` | 自己 |
-| 6 | 抽帧看版面 | `build/<名字>/stills/*.png`、拼图 | 自己逐张看，再给人看 |
+| 5 | 写画面代码（先做版面规划） | `chapters/<名字>.py` | 自己 |
+| 6 | 查版面：`lint.py` 加抽帧看图 | `build/<名字>/stills/*.png`、拼图 | `lint.py` 零错误，自己逐张看，再给人看 |
 | 7 | 渲染全片 | `build/<名字>/<名字>.mp4`、`.wav`、`.srt` | 自己 |
 | 8 | 验收和打包 | `release/epNN/` | `pack.py` 加上人看、人听 |
 | 9 | 提交并打标签 | git 提交、tag | 人 |
@@ -152,20 +152,28 @@ cp .env.example .env        # 然后编辑 .env，填上接口地址和密钥
 
 **输入**：`timeline.json` 和文案里的「画面」描述。
 
-**做法**：复制 `chapters/template.py` 为 `chapters/<名字>.py`，按 [`docs/CHAPTER_GUIDE.md`](docs/CHAPTER_GUIDE.md) 写。核心只有四件事：
+**做法**：先给每一页做版面规划，再写代码。规划的方法是：从 [`docs/LAYOUT.md`](docs/LAYOUT.md) 的版式库里挑最接近的一种，用锚点网格的格子名（`B1`–`C3` 这样）写一行「标题在哪、主体在哪」放进 `draw_xxx` 的注释，一页不超过 5 块内容。然后复制 `chapters/template.py` 为 `chapters/<名字>.py`，按 [`docs/CHAPTER_GUIDE.md`](docs/CHAPTER_GUIDE.md) 写。核心只有四件事：
 
 1. `SCENES`：每个 `scene` 名字对应一个画图方法。
 2. `setup()`：用 `self.cue(台词id, "台词里的一个词")` 取出每个动作的时间，登记音效，设置每一页的取景和镜头移动。
 3. `schedule()`：讲解员什么时候换什么姿势。
 4. 每一页的 `draw_xxx(ctx, t)`：根据当前时间 `t` 画出这一帧。
 
-字号、间距、配色、动画时长一律查 [`docs/STYLE.md`](docs/STYLE.md)，不要自己发明。
+字号、间距、配色、动画时长一律查 [`docs/STYLE.md`](docs/STYLE.md)，不要自己发明。需要某块区域的坐标时用 `self.area("B1", "C2")`，不要手写裸坐标。
 
-**通过标准**：`--stills` 能跑通，不报错。
+**通过标准**：`--stills` 能跑通，不报错；每页都有一行版面规划。
 
 ## 第 6 步 · 抽帧看版面
 
 **输入**：能跑的画面代码。
+
+**先跑 `lint.py`**，它会读出每段文字真正落在屏幕哪里，客观地查出重叠、被讲解员或字幕压住、被屏幕边缘切掉、字太小、内容偏上这几类问题（细节见 `docs/LAYOUT.md` 第 5 节）：
+
+```bash
+.venv/bin/python pipeline/render/lint.py chapters/<名字>.py <名字>
+```
+
+每轮只修最严重的 3 条，再重跑，直到没有「错误」。它看不到被卡片盖住的文字、图形相交、内容对不对，所以下面看图的清单**仍然要做**。然后抽帧：
 
 ```bash
 .venv/bin/python chapters/<名字>.py --stills 12,30.5,47,63
@@ -201,7 +209,9 @@ for ln in tl.lines: print(ln['id'], round(tl.start[ln['id']], 1), round(tl.end(l
 | 内容正确 | 屏幕上的每个公式、数字、名词都和文案一致，并且本身是对的 |
 | 字体 | 中文是等线，英文和数字是 Times New Roman，没有方框或缺字 |
 
-**通过标准**：清单全部通过。然后把拼图给人看，人说可以再进下一步。
+想把格子名叠在图上对照，给 `lint.py` 加 `--grid 12,30.5`，会在 `build/<名字>/grid/` 写出带网格的图。
+
+**通过标准**：`lint.py` 没有「错误」，清单全部通过。然后把拼图给人看，人说可以再进下一步。
 
 ## 第 7 步 · 渲染全片
 

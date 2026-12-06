@@ -189,6 +189,37 @@ def text_surface(txt, key, size, color, stroke=0, stroke_color=(255, 255, 255)):
     return pil_to_surface(img.resize((round(img.width / _RASTER), round(img.height / _RASTER)), Image.LANCZOS))
 
 
+class _Probe:
+    """Lets pipeline/render/lint.py see where text lands on screen. Does nothing unless lint.py sets `active`."""
+    active = False   # set by lint.py
+    on = False       # set by Chapter.frame() only while a board page is drawn (not the presenter, subtitles or tag)
+    boxes = []       # one dict per text drawn: text, size, screen-space box, group
+    group = None     # draw_text calls made inside one rich() share a group and are never compared with each other
+    sub = False      # the current rich() segment is a sub/superscript, so its small size is intended
+
+
+PROBE = _Probe()
+
+
+def _probe_text(ctx, txt, size, w, h, stroke):
+    """Record the ink box of the text just placed on ctx, in screen pixels (the CTM already holds position and scale)."""
+    pad = (6 + stroke) * TEXT_SS               # padding text_surface() puts around the glyphs, in surface pixels
+    base = pad + TEXT_ASC * size * TEXT_SS     # baseline
+    box = [(pad, base - 0.80 * size * TEXT_SS), (w - pad, base - 0.80 * size * TEXT_SS),
+           (w - pad, base + 0.10 * size * TEXT_SS), (pad, base + 0.10 * size * TEXT_SS)]
+    pts = [ctx.user_to_device(x, y) for x, y in box]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    PROBE.boxes.append(dict(text=txt, size=size, box=(min(xs), min(ys), max(xs), max(ys)), group=PROBE.group,
+                            sub=PROBE.sub))
+
+
+def probe_cover(alpha):
+    """Call right after painting an (almost) opaque layer over the whole board: text drawn before it is hidden,
+    so lint.py should stop counting it."""
+    if PROBE.active and alpha >= 0.85:
+        PROBE.boxes.clear()
+
+
 def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1.0,
               scale=1.0, rot=0.0, stroke=0):
     if alpha <= 0 or reveal <= 0 or scale <= 0:
@@ -202,6 +233,8 @@ def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1
     ctx.rotate(rot)
     ctx.scale(scale / TEXT_SS, scale / TEXT_SS)
     ctx.translate(-ox, -oy)
+    if PROBE.active and PROBE.on and alpha >= 0.5 and reveal >= 0.99 and scale >= 0.9:
+        _probe_text(ctx, txt, size, w, h, stroke)   # skipped while the element is still fading, writing or popping in
     ctx.rectangle(0, 0, w * clamp01(reveal), h)
     ctx.clip()
     ctx.set_source_surface(s, 0, 0)
@@ -427,10 +460,13 @@ def rich(ctx, segs, x, y, anchor="m", alpha=1.0, scale=1.0):
     ctx.translate(x, y)
     ctx.scale(scale, scale)
     cx = x0
+    PROBE.group = object()
     for s, w in zip(segs, widths):
         dy = s[4] if len(s) > 4 else 0
+        PROBE.sub = dy != 0
         draw_text(ctx, s[0], s[1], s[2], s[3], cx - 5, dy, anchor="lm", alpha=alpha)
         cx += w
+    PROBE.group, PROBE.sub = None, False
     ctx.restore()
 
 
@@ -968,6 +1004,13 @@ class Chapter:
         s = min(self.FREE[0] / (x1 - x0), self.FREE[1] / (y1 - y0), self.STAGE[0] * (zmax or self.ZMAX))
         return s, self.FOCUS[0] - s * (x0 + x1) / 2, self.FOCUS[1] - s * (y0 + y1) / 2
 
+    def area(self, a, b=None, scene=None):
+        """Board-unit rectangle covered by anchor cells a..b (e.g. "A1", "C3"; see layout.py) under the scene's
+        starting camera (the default camera when no scene is given)."""
+        from . import layout
+        cam = self.SCENE_CAM.get(scene, self.STAGE) if scene else self.STAGE
+        return layout.board_rect(cam, layout.screen_rect(a, b))
+
     def look(self, t, x0, y0, x1, y1, dur=1.5, zmax=None):
         """From time t, ease the camera so the board rect (x0, y0)-(x1, y1) fills the free area."""
         self._cams.append((t, dur, self.fit(x0, y0, x1, y1, zmax)))
@@ -1038,7 +1081,9 @@ class Chapter:
             ctx.clip()
             ctx.translate(dx + tx, ty)
             ctx.scale(s, s)
+            PROBE.on = True
             fn(ctx, t)
+            PROBE.on = False
             ctx.restore()
         self.teacher.draw(ctx, t)
         self.draw_overlay(ctx, t)

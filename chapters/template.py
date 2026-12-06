@@ -4,7 +4,7 @@ It shows every moving part once: cue times taken from the narration, sound event
 framing a page on its content, a camera push-in, and the drawing helpers. docs/CHAPTER_GUIDE.md walks through it.
 
 Usage (from the repo root; the narration has to be synthesized first):
-  python3.11 pipeline/tts/synth_lines.py chapters/template_lines.json build/template/audio
+  .venv/bin/python pipeline/tts/synth_lines.py chapters/template_lines.json build/template/audio
   .venv/bin/python chapters/template.py --stills 4,9,14,21
   .venv/bin/python chapters/template.py
 """

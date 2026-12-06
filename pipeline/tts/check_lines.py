@@ -1,6 +1,6 @@
 """Check a narration file before any money is spent on speech synthesis.
 
-Usage: python3.11 pipeline/tts/check_lines.py chapters/ch01_lines.json
+Usage: .venv/bin/python pipeline/tts/check_lines.py chapters/ch01_lines.json
 
 Exits with status 1 when a rule in skills/explainer-writer/SKILL.md or docs/CHAPTER_GUIDE.md is broken.
 """

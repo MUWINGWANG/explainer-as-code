@@ -1,7 +1,7 @@
 """Synthesize each line in a lines.json and write a timeline.
 
 Model, voice and speed default to pipeline/tts/voice.json.
-Usage: python3.11 pipeline/tts/synth_lines.py pilot/lines.json build/pilot/audio
+Usage: .venv/bin/python pipeline/tts/synth_lines.py pilot/lines.json build/pilot/audio
 """
 
 import argparse

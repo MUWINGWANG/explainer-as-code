@@ -4,7 +4,7 @@ import math
 
 from .engine import (
     BLUE, GREEN, GREY, INK, ORANGE, PURPLE, arrow, card, draw_text, ease_out, fill_round_rect, pop, pop_soft,
-    rect_pts, rgb, stroke, text_size,
+    probe_cover, rect_pts, rgb, stroke, text_size,
 )
 
 VINE_GREEN = (60, 140, 80)
@@ -60,6 +60,7 @@ def end_card(ctx, tb, ep, cx=880):
         return
     ctx.set_source_rgba(*rgb((252, 247, 232), 0.95 * ease_out(tb / 0.5)))
     ctx.paint()
+    probe_cover(0.95 * ease_out(tb / 0.5))
     nxt = EPISODES.get(ep + 1)
     draw_text(ctx, "下期见！" if nxt else "全集完！", "hand", 150, BLUE, cx, 300, scale=pop(tb - 0.15), stroke=8)
     draw_text(ctx, "程序化动画 · 合集", "hand", 46, INK, cx, 450, alpha=ease_out((tb - 0.5) / 0.5))

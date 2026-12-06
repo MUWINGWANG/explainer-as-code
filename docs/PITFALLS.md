@@ -11,7 +11,7 @@
 | 启动就报 `FileNotFoundError: Deng.ttf not found` | 等线字体不是 macOS 自带的，它随 Microsoft Office 安装 | 三选一：装 Office；把 `Deng.ttf` 放进 `~/Library/Fonts/`；或者把 `engine.py` 开头的 `DENGXIAN` 换成别的中文字体（例如已经在回退列表里的冬青黑体 `HIRAGINO`）。换字体后字宽会变，所有页面要重新抽帧检查 |
 | 在 Linux 或 Windows 上找不到字体 | `engine.py` 开头和 `make_covers.py` 开头的字体路径都是 macOS 的绝对路径 | 把这些常量改成本机的字体文件路径。这套流程没有在 macOS 以外跑过 |
 | `FileNotFoundError: build/.../xxx.wav`，或者找不到 `timeline.json` | `timeline.json` 里存的是相对路径，命令不是在仓库根目录执行的 | 所有命令都在仓库根目录执行 |
-| `pilot/prep_presenter.py` 报 `No module named 'scipy'` | 只有两个切图脚本需要 scipy，`requirements.txt` 里默认没装 | `pip install scipy`。本机是用另一个装了 scipy 的 Python 3.11 跑这两个脚本的 |
+| `pilot/prep_presenter.py` 报 `No module named 'scipy'`；或者同一条命令换了个 Python 就能跑 | 早期 `requirements.txt` 没列 scipy，两个切图脚本只能用另一个装了 scipy 的 `python3.11` 跑，同一个仓库里出现了两个解释器 | 现在 scipy 已列进 `requirements.txt`，`setup.sh` 会装进 `.venv`（Python 3.14 上验证过）。**所有脚本一律用 `.venv/bin/python`**，不要换解释器 |
 
 ## 2. 配音
 
@@ -52,6 +52,10 @@
 | 文档写着「注释不小于 32」，代码里却有 29 | 改了规则没回头查代码 | 改规则后搜一遍代码里的字号。反过来，代码改了也要改 `docs/STYLE.md` |
 | 标签上的字很小 | `pill()` 的默认字号是 30 | 调用时总是写 `size=38` 以上 |
 | 内容被讲解员挡住 | 内容画到了屏幕 `x > 1380 且 y > 510` 的范围里 | 用 `fit()` 和 `look()` 取景的页面，内容会被放进左边的内容区，一般不会挡。用默认镜头的页面，白板坐标 `x > 1594 且 y > 594` 不要放东西 |
+| 不知道一页该怎么摆，凭感觉写坐标 | 文档只给了字号下限，没给版式 | 读 `docs/LAYOUT.md`：从版式库挑一种，用锚点网格写一行规划，用 `self.area()` 取坐标 |
+| `lint.py` 报了「文字被切掉」，抽帧图里却看不出来 | 文字只越界了几个像素，或者切掉的是文字框的空白边 | 以图为准，拿不准就把元素往里挪一点。整段在屏幕外的不会报，页面本来就比屏幕大 |
+| `lint.py` 报了被盖住的文字 | 一页上盖了一层不透明的整屏图层（如片尾的纸色擦除），它下面的文字还在被统计 | 画完那一层后调用 `engine.probe_cover(alpha)`，见 `series.end_card` |
+| `lint.py` 全部通过，页面还是丑 | 它只查文字的位置，不查图形相交、内容对不对、好不好看 | 清单里看图的那些项照做，不能用 `lint.py` 代替 |
 
 ## 5. 渲染和成片
 

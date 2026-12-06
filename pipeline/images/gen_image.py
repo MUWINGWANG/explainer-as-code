@@ -3,7 +3,7 @@
 The key is read from .env (ALICE_TTS_API_KEY / ALICE_TTS_BASE_URL) and is never printed.
 
 Usage:
-  python3.11 pipeline/images/gen_image.py out.png "prompt" [--size 1536x1024] [--ref ref.png] [--opaque]
+  .venv/bin/python pipeline/images/gen_image.py out.png "prompt" [--size 1536x1024] [--ref ref.png] [--opaque]
 """
 
 import argparse

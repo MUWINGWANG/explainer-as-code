@@ -225,7 +225,7 @@
 **换成别的角色**：
 
 1. 准备六张同一构图的立绘（正面、看左、指左、思考、惊讶、开心），纯色背景，放进 `assets/teacher/presenter/`，文件名 `front.jpg`、`look.jpg`、`point.jpg`、`think.jpg`、`surprised.jpg`、`happy.jpg`。
-2. 运行 `python3 pilot/prep_presenter.py`（需要 `scipy`）。它会抠掉背景、找到眼睛生成闭眼图层、找到嘴巴位置，写出 `assets/pilot/presenter/` 下的 PNG 和 `meta.json`。脚本里的 `SKIN`（肤色）和 `FACE`（脸部搜索范围）是按初音这套图调的，换角色要跟着改。
+2. 运行 `.venv/bin/python pilot/prep_presenter.py`（用到 `scipy`，`setup.sh` 已装）。它会抠掉背景、找到眼睛生成闭眼图层、找到嘴巴位置，写出 `assets/pilot/presenter/` 下的 PNG 和 `meta.json`。脚本里的 `SKIN`（肤色）和 `FACE`（脸部搜索范围）是按初音这套图调的，换角色要跟着改。
 3. 抽几帧检查嘴巴和眨眼的位置对不对。
 
 六张图必须是同一构图，否则换姿势时身体会跳。生成时把同一张参考图传给图像模型（`gen_image.py --ref`），并在提示词里写明画幅、站位和头身比不变。
