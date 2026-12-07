@@ -13,7 +13,12 @@ What it checks, on every sampled frame (times inside a page slide are skipped):
   error  text cut by the screen edge                 (fully off-screen text is fine: pages are bigger than the screen)
   error  text smaller than 26 (tick numbers: 22), warn for 26-31   (size as written in the code, in board units;
          sub/superscripts exempt)
+  error  line spacing: two stacked texts closer than LINE_GAP x the taller one's height (ink box to ink box)
+  error  cards side by side (same row or column) that are not the same size, or closer than CARD_GAP px
+  error  pills that touch each other or a card edge they do not sit inside
+  error  text or a card too close to the top of the screen (< TOP_MARGIN px)
   warn   content sits high: the visible text is all in the top part of the content area, bottom half empty
+  warn   a whole quarter of the content area is empty while the page is full
 What it cannot see: text covered by a card or an image, shapes overlapping shapes, wrong content, whether it looks good.
 Look at the stills for those.
 """
@@ -34,6 +39,74 @@ OVERLAP_MIN_PX = 4         # the boxes must intersect by at least this much in b
 OVERLAP_MIN_FRAC = 0.10    # ...and by this fraction of the smaller box's area
 CUT_TOL = 3                # px of overhang past the screen edge that still counts as inside
 SMALL_ERR, SMALL_WARN, TICK_ERR = 26, 32, 22
+LINE_GAP = 0.8             # clear space between two stacked lines, in heights of the taller ink box
+CARD_GAP = 48              # px between neighbouring cards
+PILL_GAP = 14              # px between neighbouring pills
+SIZE_TOL = 4               # px: cards in one row or column must match within this
+TOP_MARGIN = 40            # px from the top edge of the screen
+
+
+def is_tick(txt):
+    return all(c in "0123456789.-+%°" for c in txt)
+
+
+def x_overlap(a, b):
+    return min(a[2], b[2]) - max(a[0], b[0])
+
+
+def check_spacing(boxes, shapes):
+    W = engine.W
+    vis = [b for b in boxes if 0 <= b["box"][0] and b["box"][2] <= W and b["box"][3] > 0 and b["box"][1] < engine.H]
+    for i, a in enumerate(vis):
+        for b in vis[i + 1:]:
+            if a["group"] is not None and a["group"] is b["group"]:
+                continue
+            if is_tick(a["text"]) or is_tick(b["text"]) or a["sub"] or b["sub"]:
+                continue
+            up, lo = (a, b) if a["box"][1] <= b["box"][1] else (b, a)
+            ov = x_overlap(up["box"], lo["box"])
+            if ov < 0.3 * min(up["box"][2] - up["box"][0], lo["box"][2] - lo["box"][0]):
+                continue
+            gap = lo["box"][1] - up["box"][3]
+            need = LINE_GAP * max(up["box"][3] - up["box"][1], lo["box"][3] - lo["box"][1])
+            if 0 <= gap < need:
+                yield "error", "行距太小", tuple(sorted((up["text"][:18], lo["text"][:18]))), f"间隔 {gap:.0f} px，至少 {need:.0f}"
+    cards = [s["box"] for s in shapes if s["kind"] == "card"]
+    for i, a in enumerate(cards):
+        for b in cards[i + 1:]:
+            if inter(a, b)[0] > 0:
+                continue   # nested or stacked on purpose
+            same_row = abs((a[1] + a[3]) / 2 - (b[1] + b[3]) / 2) < 12 or abs(a[1] - b[1]) < 12
+            same_col = abs((a[0] + a[2]) / 2 - (b[0] + b[2]) / 2) < 12 or abs(a[0] - b[0]) < 12
+            wa, ha, wb, hb = a[2] - a[0], a[3] - a[1], b[2] - b[0], b[3] - b[1]
+            tag = f"{wa:.0f}x{ha:.0f} / {wb:.0f}x{hb:.0f}"
+            if same_row and (abs(ha - hb) > SIZE_TOL or abs(wa - wb) > SIZE_TOL) or same_col and abs(wa - wb) > SIZE_TOL:
+                yield "error", "并排卡片大小不一", (), tag
+            if same_row:
+                gap = max(b[0] - a[2], a[0] - b[2])
+                if 0 <= gap < CARD_GAP:
+                    yield "error", "卡片挨得太近", (), f"横向间隔 {gap:.0f} px"
+            if same_col:
+                gap = max(b[1] - a[3], a[1] - b[3])
+                if 0 <= gap < CARD_GAP * 0.5:
+                    yield "error", "卡片挨得太近", (), f"纵向间隔 {gap:.0f} px"
+    pills = [s["box"] for s in shapes if s["kind"] == "pill"]
+    for i, a in enumerate(pills):
+        for b in pills[i + 1:]:
+            w, h = inter((a[0] - PILL_GAP / 2, a[1], a[2] + PILL_GAP / 2, a[3]), (b[0] - PILL_GAP / 2, b[1], b[2] + PILL_GAP / 2, b[3]))
+            if w > 0 and h > 0:
+                yield "error", "标签挨得太近", (), "box %s / %s" % ([round(v) for v in a], [round(v) for v in b])
+        for c in cards:
+            inside = c[0] <= a[0] and a[2] <= c[2] and c[1] <= a[1] and a[3] <= c[3]
+            w, h = inter(a, c)
+            if not inside and w > 2 and h > 2:
+                yield "error", "标签压到卡片边", (), "box %s" % [round(v) for v in a]
+    for b in vis:
+        if b["box"][1] < TOP_MARGIN:
+            yield "error", "太靠上", (b["text"][:18],), f"top {b['box'][1]:.0f} px"
+    for c in cards + pills:
+        if 0 < c[3] and c[1] < TOP_MARGIN - 8:
+            yield "error", "太靠上", ("卡片/标签",), f"top {c[1]:.0f} px"
 
 
 def load_chapter(path):
@@ -58,9 +131,15 @@ def area(b):
     return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
 
 
-def check_frame(boxes, line_end):
-    """Yield (level, kind, texts, detail) for one frame's text boxes."""
+def check_frame(boxes, line_end, shapes=()):
+    """Yield (level, kind, texts, detail) for one frame's text boxes and card/pill boxes."""
     W, H = engine.W, engine.H
+    yield from check_spacing(boxes, shapes)
+    shapes_vis = [s["box"] for s in shapes]
+    for s in shapes:   # a pill or card hiding under the category tag is invisible in the text-only checks
+        w, h = inter(s["box"], layout.CATEGORY_TAG)
+        if w > 6 and h > 6 and not (s["box"][0] <= 0 and s["box"][2] >= engine.W):
+            yield "error", "压到右上角标签", (s.get("kind", "框"),), "box %s" % [round(v) for v in s["box"]]
     for i, a in enumerate(boxes):
         ab = a["box"]
         # fully off screen: the page is bigger than the screen, nothing to report
@@ -69,16 +148,17 @@ def check_frame(boxes, line_end):
         txt = a["text"][:18]
         if ab[0] < -CUT_TOL or ab[1] < -CUT_TOL or ab[2] > W + CUT_TOL or ab[3] > H + CUT_TOL:
             yield "error", "被屏幕边缘切掉", (txt,), "box %s" % [round(v) for v in ab]
-        for name, zone in (("讲解员", layout.PRESENTER), ("字幕条", layout.SUBTITLE)):
+        for name, zone in (("讲解员", layout.PRESENTER), ("字幕条", layout.SUBTITLE), ("右上角标签", layout.CATEGORY_TAG)):
             w, h = inter(ab, zone)
             if w > 6 and h > 6:
                 yield "error", f"压到{name}", (txt,), "box %s" % [round(v) for v in ab]
         if not a["sub"]:
             tick = all(c in "0123456789.-+%°" for c in a["text"])   # axis tick labels may go down to 22
-            if a["size"] < (TICK_ERR if tick else SMALL_ERR):
+            lo, hi = engine.MIN_TEXT
+            if a["size"] < (TICK_ERR if tick else lo):
                 yield "error", "字太小", (txt,), f"size {a['size']:g}"
-            elif a["size"] < SMALL_WARN and not tick:
-                yield "warn", "字偏小(26-31)", (txt,), f"size {a['size']:g}"
+            elif a["size"] < hi and not tick:
+                yield "warn", f"字偏小({lo}-{hi - 1})", (txt,), f"size {a['size']:g}"
         for b in boxes[i + 1:]:
             if a["group"] is not None and a["group"] is b["group"]:
                 continue
@@ -93,6 +173,12 @@ def check_frame(boxes, line_end):
             top, bottom = min(b[1] for b in vis), max(b[3] for b in vis)
             if bottom < y0 + 0.55 * (y1 - y0):
                 yield "warn", "内容偏上", (), f"文字只占 y {top:.0f}-{bottom:.0f}，内容区是 {y0:.0f}-{y1:.0f}"
+        if len(vis) >= 5:
+            xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+            for name, q in (("左上", (x0, y0, xm, ym)), ("右上", (xm, y0, x1, ym)), ("左下", (x0, ym, xm, y1)),
+                            ("右下", (xm, ym, x1, y1))):
+                if not any(inter(b, q)[0] > 0 for b in vis + shapes_vis):
+                    yield "warn", "整块空着", (name,), "内容区四分之一没有任何东西"
 
 
 def sample_times(ch, every):
@@ -144,8 +230,9 @@ def main():
     times = sample_times(ch, args.every)
     for t, line_end in times:
         PROBE.boxes = []
+        PROBE.shapes = []
         ch.frame(t)
-        for level, kind, texts, detail in check_frame(PROBE.boxes, line_end):
+        for level, kind, texts, detail in check_frame(PROBE.boxes, line_end, PROBE.shapes):
             key = (level, kind, texts)
             if key not in found:
                 found[key] = [t, 0, detail]

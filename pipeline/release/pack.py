@@ -3,6 +3,7 @@
 Usage (from the repo root):
   .venv/bin/python pipeline/release/pack.py ch01 --ep 1 --video build/ch01/ep01.mp4
   .venv/bin/python pipeline/release/pack.py ep02 --ep 2
+  .venv/bin/python pipeline/release/pack.py sp01 --special 7      # a special: covers come from make_covers_sp / make_covers_43
 
 <name> is the chapter name given to engine.run(), so its narration is in build/<name>/audio.
 Nothing is copied unless every check passes. The review sheet still has to be looked at by a person or a model
@@ -21,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from pipeline.cover import make_covers  # noqa: E402
+from pipeline.cover import make_covers, make_covers_43 as m43, make_covers_sp  # noqa: E402
 from pipeline.render.engine import FPS, H, SR, W, Timeline, write_srt  # noqa: E402
 from pipeline.render.series import EPISODES  # noqa: E402
 
@@ -66,12 +67,21 @@ def review_sheet(video, tl, out, cols=4, cell=640):
     sheet.save(out, quality=88)
 
 
+def registered(args):
+    if args.special:
+        return args.special in m43.EPISODES and "chips" in m43.EPISODES[args.special] and args.special in make_covers_sp.ART16
+    return args.ep in EPISODES and args.ep in make_covers.EPISODES
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("name")
-    ap.add_argument("--ep", type=int, required=True)
+    ap.add_argument("--ep", type=int)
+    ap.add_argument("--special", type=int, help="slot number in make_covers_43.EPISODES (7 = sp01); replaces --ep")
     ap.add_argument("--video")
     args = ap.parse_args()
+    if not (args.ep or args.special):
+        sys.exit("give --ep N for a numbered episode or --special SLOT for a special")
     video = ROOT / (args.video or f"build/{args.name}/{args.name}.mp4")
     tl = Timeline(ROOT / f"build/{args.name}/audio")
     subs = tl.subtitles()
@@ -91,29 +101,39 @@ def main():
         ("旁白全部在片内，片尾留白不超过 8 s", 0.5 <= dur - last <= MAX_TAIL, f"最后一条字幕结束于 {last:.1f} s"),
         ("平均响度在 −24 到 −15 dB 之间", MEAN_DB[0] <= mean <= MEAN_DB[1], f"{mean} dB"),
         ("峰值不超过 0 dB", peak <= 0.0, f"{peak} dB"),
-        ("这一集登记了标题和封面", args.ep in EPISODES and args.ep in make_covers.EPISODES, f"第 {args.ep} 集"),
+        ("这一集登记了标题和封面", registered(args), "番外 " + str(args.special) if args.special else f"第 {args.ep} 集"),
     ]
     for label, ok, got in checks:
         print("通过" if ok else "不通过", "|", label, "|", got)
     if not all(ok for _, ok, _ in checks):
         sys.exit("有检查项没通过，未打包。")
 
-    tag = f"ep{args.ep:02d}"
+    tag = f"ep{args.ep:02d}" if args.ep else m43.stem(args.special)
     out = ROOT / "release" / tag
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(video, out / f"{tag}.mp4")
     write_srt(tl, out / f"{tag}.srt")
-    make_covers.make(args.ep)
-    for ext in ("png", "jpg"):
-        shutil.copyfile(ROOT / f"build/covers/{tag}_cover.{ext}", out / f"{tag}_cover.{ext}")
+    if args.special:
+        make_covers_sp.make(args.special, "classic")
+        make_covers_sp.make(args.special, "cute")
+        m43.make(args.special, "classic")
+        m43.make(args.special, "cute")
+        for src, dst in (("covers_sp/classic", f"{tag}_cover"), ("covers_sp/cute", f"{tag}_cover_cute"),
+                         ("covers_43/classic", f"{tag}_cover_4x3"), ("covers_43/cute", f"{tag}_cover_4x3_cute")):
+            for ext in ("png", "jpg"):
+                shutil.copyfile(ROOT / f"build/{src}/{tag}_cover.{ext}", out / f"{dst}.{ext}")
+    else:
+        make_covers.make(args.ep)
+        for ext in ("png", "jpg"):
+            shutil.copyfile(ROOT / f"build/covers/{tag}_cover.{ext}", out / f"{tag}_cover.{ext}")
     review_sheet(video, tl, out / "review.jpg")
 
     rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True,
                            text=True).stdout.strip()
-    title = EPISODES[args.ep][0]
+    title = m43.EPISODES[args.special]["topic"] if args.special else EPISODES[args.ep][0]
     rows = "\n".join(f"| {clock(tl.start[ln['id']])} | `{ln['id']}` | `{ln['scene']}` | {ln['text'][:22]}… |" for ln in tl.lines)
-    (out / "README.md").write_text(f"""# 程序化动画 · 第 {args.ep} 集「{title}」
+    (out / "README.md").write_text(f"""# 程序化动画 · {"番外" if args.special else f"第 {args.ep} 集"}「{title}」
 
 由 `pipeline/release/pack.py` 生成，不要手改。
 
@@ -126,7 +146,7 @@ def main():
 
 - 响度：平均 {mean} dB，峰值 {peak} dB
 - 打包时的源码版本：`{rev}`{"（工作区有未提交的改动）" if dirty else ""}
-- 重新生成：`.venv/bin/python pipeline/release/pack.py {args.name} --ep {args.ep}{" --video " + args.video if args.video else ""}`
+- 重新生成：`.venv/bin/python pipeline/release/pack.py {args.name} {f"--special {args.special}" if args.special else f"--ep {args.ep}"}{" --video " + args.video if args.video else ""}`
 
 ## 分段时间点
 

@@ -19,6 +19,7 @@ AREA = (40.0, 28.0, 1340.0, 928.0)   # screen px; equals Chapter.FOCUS +- Chapte
 COLS, ROWS = 6, 4
 PRESENTER = (1385.0, 515.0, 1920.0, 1080.0)   # measured from rendered frames: she covers x >= 1394, y >= 518
 SUBTITLE = (0.0, 955.0, 1385.0, 1080.0)       # the subtitle bar is centred at (700, 1000), 42 px text
+CATEGORY_TAG = (1420.0, 0.0, 1920.0, 120.0)  # the top-right category tag (series.category_tag): nothing else may sit under it
 
 
 def screen_rect(a, b=None):

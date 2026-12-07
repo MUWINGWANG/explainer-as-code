@@ -265,6 +265,14 @@ EPISODES = {
             pose="surprised", extra=timeline_card),
     2: dict(badge="合集 · 第 2 集", badge_col=GREEN, topic="第一类：外力驱动", hook="弹簧、阻尼、噪声，以一朵蘑菇为例",
             pose="point", extra=lambda canvas: branch_chips(canvas, 0)),
+    3: dict(badge="合集 · 第 3 集", badge_col=GREEN, topic="第二类：节奏与约束", hook="行波、Verlet、距离约束，以一只毛毛虫为例",
+            pose="happy", extra=lambda canvas: branch_chips(canvas, 1)),
+    4: dict(badge="合集 · 第 4 集", badge_col=ORANGE, topic="第三类：目标驱动", hook="IK、余弦定理、FABRIK，以一只变色龙为例",
+            pose="think", extra=lambda canvas: branch_chips(canvas, 2)),
+    5: dict(badge="合集 · 第 5 集", badge_col=PURPLE, topic="第四类：群体涌现", hook="三条本地规则加空间网格，以一群小鱼为例",
+            pose="look", extra=lambda canvas: branch_chips(canvas, 3)),
+    6: dict(badge="合集 · 第 6 集", badge_col=VINE, topic="第五类：结构生长", hook="L-system 语法和海龟栈，以一根藤蔓为例",
+            pose="happy", extra=lambda canvas: branch_chips(canvas, 4)),
 }
 
 

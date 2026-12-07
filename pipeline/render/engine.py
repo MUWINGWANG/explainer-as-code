@@ -76,18 +76,53 @@ def ease_io(x):
     return x * x * (3 - 2 * x)
 
 
-def pop(t, dur=0.6):
-    """Damped-spring scale for pop-ins: 0 before t=0, overshoots, settles to 1."""
+def spring_pop(t):
+    """Damped-spring scale: 0 before t=0, overshoots, settles to 1. Only the presenter still bounces like this."""
     if t <= 0:
         return 0.0
     return 1 - math.exp(-7 * t) * math.cos(14 * t)
 
 
+ENTER_DUR, ENTER_RISE = 0.35, 14.0   # entrances fade in over this many seconds while rising this many board units
+
+
+class Pop(float):
+    """An entrance. Elements never change size on screen: as a number this is the element's full scale (0 before it
+    appears), and the drawing helpers read `.t` to fade it in and lift it into place instead of growing it."""
+
+    def __new__(cls, base, t):
+        obj = super().__new__(cls, base if t > 0 else 0.0)
+        obj.base, obj.t = base, t
+        return obj
+
+    def __mul__(self, k):
+        return Pop(self.base * k, self.t) if isinstance(k, (int, float)) and not isinstance(k, Pop) else float(self) * k
+
+    __rmul__ = __mul__
+
+    @property
+    def alpha(self):
+        return ease_out(self.t / ENTER_DUR) if self.t > 0 else 0.0
+
+    @property
+    def rise(self):
+        return ENTER_RISE * (1 - self.alpha)
+
+
+def entrance(s):
+    """(scale, alpha, dy) for a scale argument that may be an entrance."""
+    if isinstance(s, Pop):
+        return s.base, s.alpha, s.rise
+    return float(s), 1.0, 0.0
+
+
+def pop(t, dur=0.6):
+    """Entrance at time t (see Pop): fades in and settles into place, without any scaling."""
+    return Pop(1.0, t)
+
+
 def pop_soft(t):
-    """Pop-in with a small overshoot, for large cards where the full spring would swallow their neighbours."""
-    if t <= 0:
-        return 0.0
-    return 1 - math.exp(-8 * t) * math.cos(9 * t)
+    return Pop(1.0, t)
 
 
 class Noise1D:
@@ -165,8 +200,30 @@ TEXT_SS = 2.0  # text is rasterised larger than nominal so camera push-ins stay 
 _RASTER = 2    # ...and drawn at twice that again before being scaled down, so the added weight is not stuck on whole pixels
 
 
-@functools.lru_cache(maxsize=None)
+# Per-chapter text enlargement (Chapter.TEXT_SCALE) and line-spacing factor (Chapter.LEAD_K). Every size written in a
+# chapter file is multiplied by TEXT_SCALE where it is rasterised, so layout helpers (text_size, pill_size, stack)
+# see the enlarged size too. Subtitles and the category tag are drawn with unscaled().
+TEXT_SCALE = 1.0
+LEAD_K = 0.85
+MIN_TEXT = (26, 32)   # lint: error below the first, warning below the second (effective size)
+
+
+class unscaled:
+    def __enter__(self):
+        global TEXT_SCALE
+        self.old, TEXT_SCALE = TEXT_SCALE, 1.0
+
+    def __exit__(self, *a):
+        global TEXT_SCALE
+        TEXT_SCALE = self.old
+
+
 def text_surface(txt, key, size, color, stroke=0, stroke_color=(255, 255, 255)):
+    return _text_surface(txt, key, round(size * TEXT_SCALE, 2), color, stroke, stroke_color)
+
+
+@functools.lru_cache(maxsize=None)
+def _text_surface(txt, key, size, color, stroke=0, stroke_color=(255, 255, 255)):
     k = TEXT_SS * _RASTER
     px = round(size * k)
     outline = round(stroke * k)
@@ -194,6 +251,7 @@ class _Probe:
     active = False   # set by lint.py
     on = False       # set by Chapter.frame() only while a board page is drawn (not the presenter, subtitles or tag)
     boxes = []       # one dict per text drawn: text, size, screen-space box, group
+    shapes = []      # one dict per card or pill drawn: kind, screen-space box
     group = None     # draw_text calls made inside one rich() share a group and are never compared with each other
     sub = False      # the current rich() segment is a sub/superscript, so its small size is intended
 
@@ -203,6 +261,7 @@ PROBE = _Probe()
 
 def _probe_text(ctx, txt, size, w, h, stroke):
     """Record the ink box of the text just placed on ctx, in screen pixels (the CTM already holds position and scale)."""
+    size = size * TEXT_SCALE
     pad = (6 + stroke) * TEXT_SS               # padding text_surface() puts around the glyphs, in surface pixels
     base = pad + TEXT_ASC * size * TEXT_SS     # baseline
     box = [(pad, base - 0.80 * size * TEXT_SS), (w - pad, base - 0.80 * size * TEXT_SS),
@@ -213,23 +272,35 @@ def _probe_text(ctx, txt, size, w, h, stroke):
                             sub=PROBE.sub))
 
 
+def _probe_shape(ctx, x, y, w, h, kind):
+    """Record a card's or pill's screen-space box for lint.py."""
+    pts = [ctx.user_to_device(px, py) for px, py in ((x, y), (x + w, y), (x + w, y + h), (x, y + h))]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    PROBE.shapes.append(dict(kind=kind, box=(min(xs), min(ys), max(xs), max(ys))))
+
+
 def probe_cover(alpha):
     """Call right after painting an (almost) opaque layer over the whole board: text drawn before it is hidden,
     so lint.py should stop counting it."""
     if PROBE.active and alpha >= 0.85:
         PROBE.boxes.clear()
+        PROBE.shapes.clear()
 
 
 def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1.0,
               scale=1.0, rot=0.0, stroke=0):
     if alpha <= 0 or reveal <= 0 or scale <= 0:
         return
+    scale, ea, dy = entrance(scale)
+    alpha *= ea
+    if alpha <= 0:
+        return
     s = text_surface(txt, key, size, tuple(color), stroke)
     w, h = s.get_width(), s.get_height()
     ox = {"l": 0, "m": w / 2, "r": w}[anchor[0]]
     oy = {"t": 0, "m": h / 2, "b": h}[anchor[1]]
     ctx.save()
-    ctx.translate(x, y)
+    ctx.translate(x, y + dy)
     ctx.rotate(rot)
     ctx.scale(scale / TEXT_SS, scale / TEXT_SS)
     ctx.translate(-ox, -oy)
@@ -240,6 +311,22 @@ def draw_text(ctx, txt, key, size, color, x, y, anchor="mm", reveal=1.0, alpha=1
     ctx.set_source_surface(s, 0, 0)
     ctx.paint_with_alpha(alpha)
     ctx.restore()
+
+
+def lead(upper, lower, k=None):
+    """Centre-to-centre distance between two stacked lines of sizes `upper` and `lower` (board units): half of each
+    ink height plus a clear gap of k times the larger size. lint.py requires at least 0.8 of the taller ink box."""
+    k = LEAD_K if k is None else k
+    upper, lower = upper * TEXT_SCALE, lower * TEXT_SCALE
+    return 0.45 * (upper + lower) + k * max(upper, lower)
+
+
+def stack(y, sizes, k=None):
+    """Centre y of each line in a column that starts with its first line centred at y."""
+    out = [y]
+    for a, b in zip(sizes, sizes[1:]):
+        out.append(out[-1] + lead(a, b, k))
+    return out
 
 
 def text_size(txt, key, size):
@@ -267,11 +354,15 @@ def _pixel_surface(surf):
 
 
 def draw_image(ctx, surf, x, y, scale=1.0, rot=0.0, anchor=(0.5, 0.5), alpha=1.0, nearest=False):
+    scale, ea, dy = entrance(scale)
+    alpha *= ea
+    if alpha <= 0 or scale <= 0:
+        return
     if nearest:
         surf, scale = _pixel_surface(surf), scale / PIXEL_UP
     w, h = surf.get_width(), surf.get_height()
     ctx.save()
-    ctx.translate(x, y)
+    ctx.translate(x, y + dy)
     ctx.rotate(rot)
     ctx.scale(scale, scale)
     ctx.translate(-w * anchor[0], -h * anchor[1])
@@ -344,12 +435,8 @@ def draw_mesh(ctx, surf, src, dst, tris, alpha=1.0, grow=1.0):
 # ---------- hand-drawn strokes ----------
 
 def jitter(pts, seed, amp=1.6):
-    n = Noise1D(seed)
-    m = Noise1D(seed + 99)
-    out = []
-    for i, (x, y) in enumerate(pts):
-        out.append((x + amp * n(i * 0.15), y + amp * m(i * 0.15)))
-    return out
+    """Kept for old call sites: lines are drawn clean now, frames and boxes must be true rectangles."""
+    return list(pts)
 
 
 def partial(pts, p):
@@ -397,19 +484,44 @@ def line_pts(x0, y0, x1, y1, n=24):
 
 
 def rect_pts(x, y, w, h, r=18):
+    """A closed rounded rectangle as a polyline (smooth corners), starting at the top edge after the first corner."""
     pts = []
     corners = [(x + w - r, y + r, -90), (x + w - r, y + h - r, 0), (x + r, y + h - r, 90), (x + r, y + r, 180)]
     pts += line_pts(x + r, y, x + w - r, y)[:-1]
     for i, (cx, cy, a0) in enumerate(corners):
-        for k in range(7):
-            a = math.radians(a0 + 90 * k / 6)
+        for k in range(17):
+            a = math.radians(a0 + 90 * k / 16)
             pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
         nxt = [(x + w, y + r, x + w, y + h - r), (x + w - r, y + h, x + r, y + h),
                (x, y + h - r, x, y + r), None][i]
         if nxt:
             pts += line_pts(*nxt)[1:-1]
-    pts.append((x + r + 6, y - 2))
+    pts.append((x + r, y))
     return pts
+
+
+def round_rect_path(ctx, x, y, w, h, r):
+    r = max(0.0, min(r, w / 2, h / 2))
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    ctx.close_path()
+
+
+def stroke_round_rect(ctx, x, y, w, h, r, color, width=4, alpha=1.0, dash=None):
+    """A crisp rounded-rectangle outline (true arcs and straight edges)."""
+    ctx.save()
+    ctx.new_path()
+    round_rect_path(ctx, x, y, w, h, r)
+    ctx.set_line_width(width)
+    ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+    ctx.set_source_rgba(*rgb(color, alpha))
+    if dash:
+        ctx.set_dash(dash)
+    ctx.stroke()
+    ctx.restore()
 
 
 def ellipse_pts(cx, cy, rx, ry, a0=-100, turns=1.08, n=90):
@@ -456,8 +568,12 @@ def rich(ctx, segs, x, y, anchor="m", alpha=1.0, scale=1.0):
     widths = [text_size(s[0], s[1], s[2])[0] - 10 for s in segs]
     total = sum(widths)
     x0 = {"l": 0, "m": -total / 2, "r": -total}[anchor]
+    scale, ea, dy = entrance(scale)
+    alpha *= ea
+    if alpha <= 0 or scale <= 0:
+        return
     ctx.save()
-    ctx.translate(x, y)
+    ctx.translate(x, y + dy)
     ctx.scale(scale, scale)
     cx = x0
     PROBE.group = object()
@@ -470,32 +586,56 @@ def rich(ctx, segs, x, y, anchor="m", alpha=1.0, scale=1.0):
     ctx.restore()
 
 
-def pill(ctx, x, y, txt, col, s=1.0, size=30, fill=(255, 255, 255)):
-    if s <= 0:
-        return
+PILL_PAD_X = 0.55   # pill side padding, in font sizes
+
+
+def pill_size(txt, size):
     tw, th = text_size(txt, "hand", size)
-    ctx.save()
-    ctx.translate(x, y)
-    ctx.scale(s, s)
-    fill_round_rect(ctx, -tw / 2 - 8, -th / 2 + 2, tw + 16, th - 4, (th - 4) / 2, fill)
-    stroke(ctx, rect_pts(-tw / 2 - 8, -th / 2 + 2, tw + 16, th - 4, (th - 4) / 2 - 1), 1, col, 3)
-    draw_text(ctx, txt, "hand", size, col, 0, 0)
-    ctx.restore()
+    size = size * TEXT_SCALE
+    return tw - 12 + 2 * PILL_PAD_X * size, size * 1.5
 
 
-def card(ctx, x, y, w, h, col, fill, s=1.0, seed=0, width=4, shadow=True):
-    """Hand-outlined card with a soft offset shadow so it lifts off the paper."""
+def pill(ctx, x, y, txt, col, s=1.0, size=30, fill=(255, 255, 255)):
+    """Capsule label centred at (x, y); its height is 1.5x the font size, text centred inside."""
     if s <= 0:
         return
+    s, a, dy = entrance(s)
+    if a <= 0:
+        return
+    w, h = pill_size(txt, size)
     ctx.save()
-    ctx.translate(x + w / 2, y + h / 2)
+    ctx.translate(x, y + dy)
     ctx.scale(s, s)
-    ctx.translate(-x - w / 2, -y - h / 2)
-    if shadow:
-        fill_round_rect(ctx, x + 5, y + 8, w, h, 18, (60, 60, 90), 0.10)
-    fill_round_rect(ctx, x, y, w, h, 18, fill)
-    stroke(ctx, jitter(rect_pts(x, y, w, h, 18), seed), 1, col, width)
+    ctx.push_group()
+    fill_round_rect(ctx, -w / 2, -h / 2, w, h, h / 2, fill)
+    stroke_round_rect(ctx, -w / 2, -h / 2, w, h, h / 2, col, max(3.0, size * TEXT_SCALE * 0.075))
+    draw_text(ctx, txt, "hand", size, col, 0, 0)
+    ctx.pop_group_to_source()
+    ctx.paint_with_alpha(a)
     ctx.restore()
+    if PROBE.active and PROBE.on and a >= 0.5:
+        _probe_shape(ctx, x - w / 2 * s, y - h / 2 * s, w * s, h * s, "pill")
+
+
+def card(ctx, x, y, w, h, col, fill, s=1.0, seed=0, width=4, shadow=True, r=22):
+    """Rounded card with a clean outline and a soft offset shadow so it lifts off the paper."""
+    if s <= 0:
+        return
+    _, a, dy = entrance(s)
+    if a <= 0:
+        return
+    ctx.save()
+    ctx.translate(0, dy)
+    ctx.push_group()
+    if shadow:
+        fill_round_rect(ctx, x + 5, y + 8, w, h, r, (60, 60, 90), 0.10)
+    fill_round_rect(ctx, x, y, w, h, r, fill)
+    stroke_round_rect(ctx, x, y, w, h, r, col, width)
+    ctx.pop_group_to_source()
+    ctx.paint_with_alpha(a)
+    ctx.restore()
+    if PROBE.active and PROBE.on and a >= 0.5:
+        _probe_shape(ctx, x, y, w, h, "card")
 
 
 # ---------- timeline ----------
@@ -654,8 +794,9 @@ class Presenter:
         meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
         self.skin = tuple(meta["skin"])
         self.poses = {}
+        self.mouths = [pil_to_surface(Image.open(d / f"mouth_{i}.png").convert("RGBA")) for i in range(5)]
         for name, info in meta["poses"].items():
-            canvas, _, _ = sticker(Image.open(d / f"{name}.png"), outline=0, pad=self.PAD)
+            canvas, _, _ = sticker(Image.open(d / info.get("rest", f"{name}.png")), outline=0, pad=self.PAD)
             blink = None
             if info.get("blink"):
                 b = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
@@ -723,34 +864,11 @@ class Presenter:
         ctx.arc(0, 0, 1, 0, 2 * math.pi)
         ctx.restore()
         ctx.fill()
-        w = (30 + 16 * o) * k
-        h = 6 + 42 * o
-        top = my - 4
-        ctx.new_path()
-        ctx.move_to(mx - w / 2, top)
-        ctx.curve_to(mx - w / 4, top - 3, mx + w / 4, top - 3, mx + w / 2, top)
-        ctx.curve_to(mx + w / 2, top + h * 0.9, mx - w / 2, top + h * 0.9, mx - w / 2, top)
-        ctx.close_path()
-        path = ctx.copy_path()
-        ctx.set_source_rgba(*rgb((128, 42, 52)))
-        ctx.fill()
-        if h > 14:
-            ctx.append_path(path)
-            ctx.clip()
-            ctx.set_source_rgba(*rgb((236, 128, 138)))
-            ctx.save()
-            ctx.translate(mx, top + h * 0.78)
-            ctx.scale(w * 0.32, h * 0.32)
-            ctx.arc(0, 0, 1, 0, 2 * math.pi)
-            ctx.restore()
-            ctx.fill()
-            ctx.reset_clip()
-        ctx.append_path(path)
-        ctx.set_source_rgba(*rgb((70, 32, 34)))
-        ctx.set_line_width(3.2)
-        ctx.set_line_join(cairo.LINE_JOIN_ROUND)
-        ctx.stroke()
         ctx.restore()
+        # image2 mouth shapes 1-4 (0 is the closed one baked into the rest pose), picked by how loud the voice is
+        surf = self.mouths[1 + min(3, int(o / 0.26))]
+        w = (34 + 16 * o) * k
+        draw_image(ctx, surf, mx, my - 5, scale=w / surf.get_width(), anchor=(0.5, 0.0))
 
     def _draw_pose(self, ctx, t, pose, s, alpha, live):
         p = self.poses[pose]
@@ -809,7 +927,7 @@ class Presenter:
         te = t - self.T_IN
         if te < 0:
             return
-        enter = pop(te * 1.15)
+        enter = spring_pop(te * 1.15)
         idx = max(i for i, (t0, _) in enumerate(self.schedule) if t0 <= t)
         t0, pose = self.schedule[idx]
         dt = t - t0
@@ -959,12 +1077,18 @@ class Chapter:
     SCENE_CAM: dict = {}          # per-scene default camera overrides
     FOCUS = (690.0, 478.0)        # centre of the screen area left of the presenter
     FREE = (1300.0, 900.0)        # size of that area; look() fits a board rect into it
-    ZMAX = 1.3                    # largest push-in relative to STAGE
-    BREATH = (0.010, 9.0)         # slow in-out drift: amplitude and period in seconds
+    ZMAX = 1.3                    # largest push-in relative to STAGE (unused while FIXED_CAM)
+    BREATH = (0.0, 9.0)           # no in-out drift: the page scale never changes
+    FIXED_CAM = True              # every whiteboard page uses STAGE; fit() returns it and look()/back() do nothing
     TAIL = None                   # seconds held after the last line; None keeps the timeline default
     FADE_IN, FADE_OUT = 0.35, 0.0
+    TEXT_SCALE = 1.0              # enlarges every text size written in the chapter (see engine.TEXT_SCALE)
+    LEAD_K = 0.85                 # clear gap between stacked lines, in heights of the larger one
+    MIN_TEXT = (26, 32)           # lint: smallest effective text size (error, warning)
 
     def __init__(self, tl):
+        global TEXT_SCALE, LEAD_K, MIN_TEXT
+        TEXT_SCALE, LEAD_K, MIN_TEXT = self.TEXT_SCALE, self.LEAD_K, self.MIN_TEXT
         self.tl = tl
         self.subs = tl.subtitles()
         self.events = []
@@ -1001,6 +1125,8 @@ class Chapter:
 
     def fit(self, x0, y0, x1, y1, zmax=None):
         """The camera that centres the board rect (x0, y0)-(x1, y1) in the free area, as large as it fits."""
+        if self.FIXED_CAM:
+            return self.STAGE
         s = min(self.FREE[0] / (x1 - x0), self.FREE[1] / (y1 - y0), self.STAGE[0] * (zmax or self.ZMAX))
         return s, self.FOCUS[0] - s * (x0 + x1) / 2, self.FOCUS[1] - s * (y0 + y1) / 2
 
@@ -1013,10 +1139,14 @@ class Chapter:
 
     def look(self, t, x0, y0, x1, y1, dur=1.5, zmax=None):
         """From time t, ease the camera so the board rect (x0, y0)-(x1, y1) fills the free area."""
+        if self.FIXED_CAM:
+            return
         self._cams.append((t, dur, self.fit(x0, y0, x1, y1, zmax)))
 
     def back(self, t, dur=1.5):
         """From time t, ease the camera back to the scene's default framing."""
+        if self.FIXED_CAM:
+            return
         self._cams.append((t, dur, self.SCENE_CAM.get(self.scene_name(t), self.STAGE)))
 
     def camera(self, t):
@@ -1086,8 +1216,9 @@ class Chapter:
             PROBE.on = False
             ctx.restore()
         self.teacher.draw(ctx, t)
-        self.draw_overlay(ctx, t)
-        self.draw_subtitle(ctx, t)
+        with unscaled():
+            self.draw_overlay(ctx, t)
+            self.draw_subtitle(ctx, t)
         veil = 0.0
         if self.FADE_IN and t < self.FADE_IN:
             veil = 1 - t / self.FADE_IN

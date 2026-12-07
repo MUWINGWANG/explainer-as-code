@@ -39,3 +39,7 @@ output/
 
 # 生成插画的原始大图（裁好的成品在 assets/illustrations/*.png）
 assets/illustrations/*_raw.png
+
+# 各集素材目录里的原始大图
+assets/**/*_raw.png
+assets/**/*_raw.jpg
