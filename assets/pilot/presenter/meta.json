@@ -99,11 +99,23 @@
   },
   "surprised": {
    "bottom": 1005,
-   "eyes": []
+   "eyes": [],
+   "rest": "surprised_rest.png",
+   "mouth": [
+    437.5,
+    643.25
+   ],
+   "mouth_w": 53.9
   },
   "happy": {
    "bottom": 1001,
-   "eyes": []
+   "eyes": [],
+   "rest": "happy_rest.png",
+   "mouth": [
+    436.0,
+    627.75
+   ],
+   "mouth_w": 58.8
   }
  }
 }
